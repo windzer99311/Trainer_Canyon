@@ -355,6 +355,7 @@ league_running = (league_state.get("status") == "running")
 sched_league_running = (sched_league_state.get("status") == "running")
 sched_elite_running = (sched_elite_state.get("status") == "running")
 sched_mail_running = (sched_mail_state.get("status") == "running")
+scheduler_running = sched_league_running or sched_elite_running or sched_mail_running
 
 st.sidebar.title("⚡ Game Bot Services")
 selected_service_name = st.sidebar.radio(
@@ -558,18 +559,19 @@ elif current_service_key == "elite":
         )
 
     # Scheduled 9:32 PM Card
-    next_sched_dt = compute_next_run("21:32")
+    cur_e_time = sched_elite_state.get("trigger_time", "21:32")
+    next_sched_dt = compute_next_run(cur_e_time)
     countdown_str = format_countdown(next_sched_dt)
-    sched_status_icon = "🟢 Active" if scheduler_running else "⚪ Idle"
+    sched_status_icon = "🟢 Active" if sched_elite_running else "⚪ Idle"
 
     st.markdown(
         f"""
         <div style="background-color:#161d2b; border:1px solid #3b82f6; border-radius:8px; padding:14px; margin-bottom:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div>
-                    <h4 style="color:#60a5fa; margin:0 0 4px 0;">⏰ Daily 9:32 PM Auto-Scheduler</h4>
+                    <h4 style="color:#60a5fa; margin:0 0 4px 0;">⏰ Daily Elite Battle Auto-Scheduler</h4>
                     <p style="color:#bfdbfe; margin:0; font-size:14px;">
-                        Fires 3 Elite Battles automatically every day at <b>9:32 PM IST</b> (21:32).
+                        Fires {sched_elite_state.get('target_battles', 3)} Elite Battles automatically every day at <b>{cur_e_time} IST</b>.
                     </p>
                     <p style="color:#93c5fd; margin:4px 0 0 0; font-size:13px;">
                         Status: <b>{sched_status_icon}</b> | Next Trigger: <b>{next_sched_dt.strftime('%b %d, %I:%M %p')} IST</b> (in {countdown_str})
@@ -723,7 +725,7 @@ elif current_service_key == "league":
     # Daily Schedule Information Banner
     next_league_dt = compute_next_run("09:30")
     league_countdown = format_countdown(next_league_dt)
-    sched_status_icon = "🟢 Active" if scheduler_running else "⚪ Idle"
+    sched_status_icon = "🟢 Active" if sched_league_running else "⚪ Idle"
 
     st.markdown(
         f"""
