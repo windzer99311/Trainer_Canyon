@@ -10,11 +10,14 @@ Provides independent daily scheduling for:
      - Tracks daily progress and history via pokemon_league_task.json.
   2. Elite Battle Scheduler:
      - Daily trigger time (e.g. 21:32 IST), clears target battles (default 3).
+  3. Mail Auto-Claimer:
+     - Daily trigger time (e.g. 21:45 IST), one-click collects all mail attachments (Cmd 5105).
 
 Can run as an independent daemon for:
   - --service league : Pokemon League Auto-Pilot only
   - --service elite  : Elite Battle Scheduler only
-  - --service all    : Both services simultaneously
+  - --service mail   : Mail Auto-Claimer only
+  - --service all    : All services simultaneously
 """
 
 import argparse
@@ -69,6 +72,10 @@ SERVICE_FILES = {
     "elite": {
         "state_file": os.path.join(DATA_DIR, "scheduler_elite_state.json"),
         "log_file": os.path.join(DATA_DIR, "scheduler_elite.log"),
+    },
+    "mail": {
+        "state_file": os.path.join(DATA_DIR, "scheduler_mail_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_mail.log"),
     }
 }
 
@@ -205,6 +212,20 @@ def get_default_service_state(service_key: str) -> dict:
             "last_run": None,
             "message": "Elite Battle scheduler is idle (sleep)."
         }
+    elif service_key == "mail":
+        next_dt = compute_next_run("21:45")
+        return {
+            "service": "mail",
+            "name": "Mail Auto-Claimer",
+            "status": "sleep",
+            "pid": None,
+            "start_time": None,
+            "updated_time": None,
+            "trigger_time": "21:45",
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Mail Auto-Claimer is idle (sleep)."
+        }
     return {}
 
 
@@ -250,10 +271,12 @@ def save_scheduler_state(service_key: str, state: dict):
     try:
         league_st = load_scheduler_state("league") if service_key != "league" else state
         elite_st = load_scheduler_state("elite") if service_key != "elite" else state
+        mail_st = load_scheduler_state("mail") if service_key != "mail" else state
         summary = {
             "updated_time": format_ist_timestamp(),
             "league": league_st,
-            "elite": elite_st
+            "elite": elite_st,
+            "mail": mail_st
         }
         temp_global = GLOBAL_STATE_FILE + ".tmp"
         with open(temp_global, "w", encoding="utf-8") as f:
@@ -273,6 +296,11 @@ def resolve_service_script(service_name: str) -> str:
         candidates = [
             os.path.join(PROJECT_ROOT, "scripts", "elite_battle_service.py"),
             os.path.join(PROJECT_ROOT, "elite_battle_service.py"),
+        ]
+    elif service_name == "mail":
+        candidates = [
+            os.path.join(PROJECT_ROOT, "scripts", "mail_claim_service.py"),
+            os.path.join(PROJECT_ROOT, "mail_claim_service.py"),
         ]
     else:
         candidates = [
@@ -297,6 +325,7 @@ def run_scheduler_daemon(
     override_matches: int | None = None,
     override_time: str | None = None,
     override_battles: int | None = None,
+    override_mail_time: str | None = None,
     dry_run: bool = False
 ):
     my_pid = os.getpid()
@@ -304,7 +333,7 @@ def run_scheduler_daemon(
     log_scheduler(f"⏰ DAILY AUTOMATION SCHEDULER DAEMON STARTED (PID: {my_pid})", target_service)
     log_scheduler(f"   Target Service: {target_service.upper()} | Timezone: IST (UTC+05:30)", target_service)
 
-    active_keys = ["league", "elite"] if target_service == "all" else [target_service]
+    active_keys = ["league", "elite", "mail"] if target_service == "all" else [target_service]
 
     # Initialize states and apply CLI overrides
     for s_key in active_keys:
@@ -367,6 +396,21 @@ def run_scheduler_daemon(
                 f"Next trigger: {s_state['next_run']}", "elite"
             )
 
+        elif s_key == "mail":
+            if override_mail_time:
+                s_state["trigger_time"] = override_mail_time
+            nxt = compute_next_run(s_state.get("trigger_time", "21:45"))
+            s_state["next_run"] = format_ist_timestamp(nxt)
+            s_state["status"] = "running"
+            s_state["pid"] = my_pid
+            s_state["start_time"] = format_ist_timestamp()
+            s_state["message"] = f"Mail Auto-Claimer active (Daily {s_state['trigger_time']} IST)."
+            save_scheduler_state("mail", s_state)
+            log_scheduler(
+                f"[+] [Mail Auto-Claimer] Trigger: {s_state['trigger_time']} IST | "
+                f"Next trigger: {s_state['next_run']}", "mail"
+            )
+
     log_scheduler("=" * 65, target_service)
 
     try:
@@ -391,7 +435,6 @@ def run_scheduler_daemon(
                     save_scheduler_state("league", s_state)
 
                     if remaining <= 0:
-                        # Today's 10-match goal already accomplished!
                         pass
                     else:
                         m_win = task.get("morning_window", {})
@@ -408,7 +451,6 @@ def run_scheduler_daemon(
                         trigger_reason = ""
                         cutoff_time = ""
 
-                        # Check Morning Window
                         if m_status != "finished":
                             if now_hhmm == m_from:
                                 trigger_window = "morning"
@@ -419,7 +461,6 @@ def run_scheduler_daemon(
                                 trigger_reason = f"Active morning window detected [{m_from} -> {m_to} IST]"
                                 cutoff_time = m_to
 
-                        # If morning passed or finished, check Afternoon Fallback Window
                         if not trigger_window and a_status != "finished" and remaining > 0:
                             if now_hhmm == a_from:
                                 trigger_window = "afternoon"
@@ -531,6 +572,44 @@ def run_scheduler_daemon(
                         time.sleep(60)
                         break
 
+                elif s_key == "mail":
+                    trigger_time = s_state.get("trigger_time", "21:45")
+                    last_run = s_state.get("last_run")
+
+                    if now_hhmm == trigger_time and not already_ran_today(last_run):
+                        log_scheduler("=" * 65, "mail")
+                        log_scheduler(f"🔔 MAIL AUTO-CLAIMER TRIGGERED ({trigger_time} IST)!", "mail")
+                        log_scheduler("=" * 65, "mail")
+
+                        if dry_run:
+                            log_scheduler("[DRY-RUN] Simulated Mail Claim run completed successfully.", "mail")
+                        else:
+                            script_path = resolve_service_script("mail")
+                            cmd = [
+                                sys.executable,
+                                script_path,
+                                "--account", account,
+                                "--password", password,
+                                "--server-id", str(server_id)
+                            ]
+                            sub_env = os.environ.copy()
+                            sub_env["PYTHONIOENCODING"] = "utf-8"
+                            sub_env["PYTHONUTF8"] = "1"
+                            sub_env["PYTHONUNBUFFERED"] = "1"
+
+                            log_scheduler(f"[*] Spawning service: {' '.join(cmd)}", "mail")
+                            proc = subprocess.Popen(cmd, env=sub_env)
+                            proc.wait()
+                            log_scheduler(f"[+] Mail Claim service exited with code: {proc.returncode}", "mail")
+
+                        s_state["last_run"] = format_ist_timestamp()
+                        nxt = compute_next_run(trigger_time)
+                        s_state["next_run"] = format_ist_timestamp(nxt)
+                        save_scheduler_state("mail", s_state)
+                        log_scheduler(f"[+] Mail Claim run recorded. Next scheduled trigger: {s_state['next_run']}", "mail")
+                        time.sleep(60)
+                        break
+
             time.sleep(5)
 
     except (KeyboardInterrupt, SystemExit):
@@ -549,7 +628,7 @@ def run_scheduler_daemon(
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-Service Daily Automation Scheduler")
-    parser.add_argument("--service", default="all", choices=["all", "league", "elite"], help="Service to schedule: league, elite, or all")
+    parser.add_argument("--service", default="all", choices=["all", "league", "elite", "mail"], help="Service to schedule: league, elite, mail, or all")
     parser.add_argument("--from-time", dest="from_time", default=None, help="League Morning From time (HH:MM IST, e.g. 09:30)")
     parser.add_argument("--to-time", dest="to_time", default=None, help="League Morning To/Cutoff time (HH:MM IST, e.g. 10:30)")
     parser.add_argument("--afternoon-from", dest="afternoon_from", default=None, help="League Afternoon From time (HH:MM IST, e.g. 16:30)")
@@ -557,6 +636,7 @@ def main():
     parser.add_argument("--matches", type=int, default=None, help="League daily target matches (e.g. 10)")
     parser.add_argument("--time", dest="trigger_time", default=None, help="Elite trigger time (HH:MM IST, e.g. 21:32)")
     parser.add_argument("--battles", type=int, default=None, help="Elite target battles (1-4, e.g. 3)")
+    parser.add_argument("--mail-time", dest="mail_time", default=None, help="Mail Claim daily trigger time (HH:MM IST, e.g. 21:45)")
     parser.add_argument("--account", default="tx263424183", help="Account name")
     parser.add_argument("--password", default="380746", help="Account password")
     parser.add_argument("--server-id", default=182, type=int, help="Server ID")
@@ -575,6 +655,7 @@ def main():
         override_matches=args.matches,
         override_time=args.trigger_time,
         override_battles=args.battles,
+        override_mail_time=args.mail_time,
         dry_run=args.dry_run
     )
 
