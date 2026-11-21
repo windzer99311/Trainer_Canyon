@@ -120,6 +120,29 @@ SERVICE_CONFIGS = {
         "process_pattern": "scheduler_service",
         "service_arg": "elite",
     },
+    "mail": {
+        "title": "Mail_Claim",
+        "name": "Mail Auto-Claimer",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "mail_claim_service.py"),
+            os.path.join(PROJECT_ROOT, "mail_claim_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "mail_claim_state.json"),
+        "log_file": os.path.join(DATA_DIR, "mail_claim_activity.log"),
+        "process_pattern": "mail_claim_service",
+    },
+    "scheduler_mail": {
+        "title": "Mail_Scheduler",
+        "name": "Mail Auto-Claimer Scheduler",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "scheduler_service.py"),
+            os.path.join(PROJECT_ROOT, "scheduler_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "scheduler_mail_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_mail.log"),
+        "process_pattern": "scheduler_service",
+        "service_arg": "mail",
+    },
     "scheduler": {
         "title": "Daily_Scheduler",
         "name": "Daily Schedulers",
@@ -235,6 +258,23 @@ def load_service_state(service_key: str) -> dict:
             "last_run": None,
             "message": "Elite Battle scheduler is idle (sleep)."
         })
+    elif service_key == "mail":
+        default_state.update({
+            "service_name": "mail_claim",
+            "last_claim_time": None,
+            "last_result": None,
+            "message": "Mail claim service is idle (sleep)."
+        })
+    elif service_key == "scheduler_mail":
+        next_dt = compute_next_run("21:45")
+        default_state.update({
+            "service": "mail",
+            "name": "Mail Auto-Claimer",
+            "trigger_time": "21:45",
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Mail Auto-Claimer is idle (sleep)."
+        })
     elif service_key == "scheduler":
         default_state.update({"schedules": {}})
     return default_state
@@ -307,12 +347,14 @@ elite_state = load_service_state("elite")
 league_state = load_service_state("league")
 sched_league_state = load_service_state("scheduler_league")
 sched_elite_state = load_service_state("scheduler_elite")
+sched_mail_state = load_service_state("scheduler_mail")
 
 trail_running = (trail_state.get("status") == "running")
 elite_running = (elite_state.get("status") == "running")
 league_running = (league_state.get("status") == "running")
 sched_league_running = (sched_league_state.get("status") == "running")
 sched_elite_running = (sched_elite_state.get("status") == "running")
+sched_mail_running = (sched_mail_state.get("status") == "running")
 
 st.sidebar.title("⚡ Game Bot Services")
 selected_service_name = st.sidebar.radio(
@@ -330,6 +372,7 @@ st.sidebar.markdown("---")
 st.sidebar.markdown("### Daily Schedulers")
 st.sidebar.markdown(f"**🏆 League Auto-Pilot:** {'🟢 running' if sched_league_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🛡️ Elite Scheduler:** {'🟢 running' if sched_elite_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**📬 Mail Auto-Claim:** {'🟢 running' if sched_mail_running else '⚪ sleep'}")
 
 now_ist = get_now_ist()
 st.sidebar.markdown("---")
@@ -1158,12 +1201,139 @@ else:
     st.markdown("---")
 
     # -------------------------------------------------------------
-    # SECTION 3: MASTER CONTROLS
+    # SECTION 3: MAIL AUTO-CLAIMER DAILY SCHEDULER
+    # -------------------------------------------------------------
+    st.markdown("## 📬 Mail Auto-Claimer (One-Click Claim All)")
+
+    next_m_dt = compute_next_run(sched_mail_state.get("trigger_time", "21:45"))
+    countdown_m = format_countdown(next_m_dt)
+
+    if sched_mail_running:
+        st.markdown(
+            f"""
+            <div style="background-color:#0e2a18; border:2px solid #28a745; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#28a745; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#28a745; border-radius:50%; margin-right:10px;"></span>
+                    Status: running (Mail Auto-Claimer Active)
+                </h3>
+                <p style="color:#a5d6a7; margin:5px 0 0 22px; font-size:14px;">
+                    PID: {sched_mail_state.get('pid')} | Daily Trigger: {sched_mail_state.get('trigger_time', '21:45')} IST
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            """
+            <div style="background-color:#1c2024; border:1px solid #495057; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#ced4da; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#6c757d; border-radius:50%; margin-right:10px;"></span>
+                    Status: sleep (Mail Auto-Claimer Idle)
+                </h3>
+                <p style="color:#adb5bd; margin:5px 0 0 22px; font-size:14px;">The Mail Auto-Claimer daily scheduler is idle. Configure trigger time below and click Start.</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    # Mail Settings
+    st.markdown("#### Schedule Settings (Daily Trigger Time)")
+    col_mt, col_msave = st.columns([2, 1.5])
+    with col_mt:
+        cur_mtime = sched_mail_state.get("trigger_time", "21:45")
+        mtime_input = st.text_input(
+            "Trigger Time (IST):",
+            value=cur_mtime,
+            disabled=sched_mail_running,
+            key="mtime_input",
+            help="Daily time to claim all mailbox rewards in 24-hr format (e.g. 21:45)"
+        )
+    with col_msave:
+        st.write("")
+        st.write("")
+        if st.button("💾 Save Mail Claim Schedule", use_container_width=True, disabled=sched_mail_running):
+            clean_mtime = mtime_input.strip()
+            if ":" in clean_mtime:
+                sched_mail_state["trigger_time"] = clean_mtime
+                nxt = compute_next_run(clean_mtime)
+                sched_mail_state["next_run"] = format_ist_timestamp(nxt)
+                sched_mail_state["message"] = f"Settings saved: Daily {clean_mtime} IST."
+                save_service_state("scheduler_mail", sched_mail_state)
+                st.success(f"Mail Claim schedule saved! Daily at {clean_mtime} IST (Next run: {sched_mail_state['next_run']})")
+                st.rerun()
+            else:
+                st.error("Please provide a valid time in 24-hour HH:MM format (e.g. 21:45).")
+
+    st.caption(
+        f"📅 **Next Scheduled Run:** {next_m_dt.strftime('%b %d, %Y at %I:%M %p')} IST (in {countdown_m}) | "
+        f"**Last Claim:** {sched_mail_state.get('last_run') or 'None recorded yet'}"
+    )
+
+    # Start / Stop Mail Scheduler & Manual Trigger
+    col_mbtn1, col_mbtn2, col_mbtn3 = st.columns([1.5, 1.5, 2])
+    with col_mbtn1:
+        if st.button("▶️ Start Mail Scheduler", type="primary", use_container_width=True, disabled=sched_mail_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["scheduler_mail"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("scheduler_mail")
+            t_val = sched_mail_state.get("trigger_time", "21:45")
+            cmd = [sys.executable, script_path, "--service", "mail", "--mail-time", str(t_val)]
+            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            sched_mail_state["status"] = "running"
+            sched_mail_state["pid"] = proc.pid
+            sched_mail_state["start_time"] = format_ist_timestamp()
+            sched_mail_state["message"] = f"Mail Auto-Claimer running: Daily {t_val} IST."
+            save_service_state("scheduler_mail", sched_mail_state)
+            st.rerun()
+
+    with col_mbtn2:
+        if st.button("⏹️ Stop Mail Scheduler", type="secondary", use_container_width=True, disabled=not sched_mail_running):
+            if sched_mail_running and sched_mail_state.get("pid"):
+                stop_service_process(sched_mail_state["pid"])
+                sched_mail_state["status"] = "sleep"
+                sched_mail_state["pid"] = None
+                sched_mail_state["message"] = "Mail Auto-Claimer stopped manually by user."
+                save_service_state("scheduler_mail", sched_mail_state)
+                st.rerun()
+
+    with col_mbtn3:
+        if st.button("⚡ Claim All Mail Now", use_container_width=True):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["mail"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("mail")
+            cmd = [sys.executable, script_path]
+            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            st.success("Manual Claim All Mail request triggered!")
+            time.sleep(1)
+            st.rerun()
+
+    with st.expander("📄 Mail Auto-Claimer Logs", expanded=False):
+        st.code(read_service_logs("scheduler_mail", max_lines=35), language="text")
+
+    st.markdown("---")
+
+    # -------------------------------------------------------------
+    # SECTION 4: MASTER CONTROLS
     # -------------------------------------------------------------
     st.markdown("#### Quick Master Controls")
     col_m1, col_m2 = st.columns(2)
     with col_m1:
-        if st.button("🚀 Start Both Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running)):
+        if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running and sched_mail_running)):
             # Start league if not running
             if not sched_league_running:
                 ensure_data_dir()
@@ -1211,10 +1381,32 @@ else:
                 sched_elite_state["start_time"] = format_ist_timestamp()
                 save_service_state("scheduler_elite", sched_elite_state)
 
+            # Start mail if not running
+            if not sched_mail_running:
+                ensure_data_dir()
+                sub_env = os.environ.copy()
+                sub_env["PYTHONIOENCODING"] = "utf-8"
+                sub_env["PYTHONUTF8"] = "1"
+                sub_env["PYTHONUNBUFFERED"] = "1"
+                log_file = SERVICE_CONFIGS["scheduler_mail"]["log_file"]
+                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+                cmd = [
+                    sys.executable, resolve_script_path("scheduler_mail"),
+                    "--service", "mail",
+                    "--mail-time", str(sched_mail_state.get("trigger_time", "21:45"))
+                ]
+                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+                log_handle.close()
+                sched_mail_state["status"] = "running"
+                sched_mail_state["pid"] = proc.pid
+                sched_mail_state["start_time"] = format_ist_timestamp()
+                save_service_state("scheduler_mail", sched_mail_state)
+
             st.rerun()
 
     with col_m2:
-        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running)):
+        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running and not sched_mail_running)):
             if sched_league_running and sched_league_state.get("pid"):
                 stop_service_process(sched_league_state["pid"])
                 sched_league_state["status"] = "sleep"
@@ -1225,12 +1417,17 @@ else:
                 sched_elite_state["status"] = "sleep"
                 sched_elite_state["pid"] = None
                 save_service_state("scheduler_elite", sched_elite_state)
+            if sched_mail_running and sched_mail_state.get("pid"):
+                stop_service_process(sched_mail_state["pid"])
+                sched_mail_state["status"] = "sleep"
+                sched_mail_state["pid"] = None
+                save_service_state("scheduler_mail", sched_mail_state)
             st.rerun()
 
 
 # ==========================================
 # AUTO-REFRESH LOOP
 # ==========================================
-if is_running or sched_league_running or sched_elite_running:
+if is_running or sched_league_running or sched_elite_running or sched_mail_running:
     time.sleep(2)
     st.rerun()
