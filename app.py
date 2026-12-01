@@ -350,6 +350,127 @@ def read_service_logs(service_key: str, max_lines: int = 35) -> str:
         return f"Error reading logs: {e}"
 
 
+def find_running_scheduler_pid(service_arg: str) -> int | None:
+    """Finds an existing live scheduler_service process for the given service argument."""
+    try:
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            name = (proc.info.get("name") or "").lower()
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            if "python" in name and "scheduler_service" in cmdline:
+                if f"--service {service_arg.lower()}" in cmdline or f"--service={service_arg.lower()}" in cmdline:
+                    return proc.info["pid"]
+    except Exception:
+        pass
+    return None
+
+
+def start_scheduler_process(scheduler_key: str) -> dict:
+    """Starts the given daily scheduler daemon if not already running and clears user_stopped."""
+    ensure_data_dir()
+    cfg = SERVICE_CONFIGS[scheduler_key]
+    service_arg = cfg.get("service_arg", "")
+    state = load_service_state(scheduler_key)
+
+    existing_pid = find_running_scheduler_pid(service_arg)
+    if existing_pid:
+        state["status"] = "running"
+        state["pid"] = existing_pid
+        state["user_stopped"] = False
+        save_service_state(scheduler_key, state)
+        return state
+
+    sub_env = os.environ.copy()
+    sub_env["PYTHONIOENCODING"] = "utf-8"
+    sub_env["PYTHONUTF8"] = "1"
+    sub_env["PYTHONUNBUFFERED"] = "1"
+
+    log_file = cfg["log_file"]
+    log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+    creation_flags = (
+        subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        if sys.platform == "win32" else 0
+    )
+
+    script_path = resolve_script_path(scheduler_key)
+    if scheduler_key == "scheduler_league":
+        task = load_league_task()
+        m_w = task.get("morning_window", {})
+        a_w = task.get("afternoon_window", {})
+        cmd = [
+            sys.executable, script_path,
+            "--service", "league",
+            "--from-time", str(m_w.get("from", state.get("from_time", "09:30"))),
+            "--to-time", str(m_w.get("to", state.get("to_time", "10:30"))),
+            "--afternoon-from", str(a_w.get("from", state.get("afternoon_from", "16:30"))),
+            "--afternoon-to", str(a_w.get("to", state.get("afternoon_to", "17:30"))),
+            "--matches", str(task.get("daily_target", state.get("target_matches", 10))),
+        ]
+        msg = f"League Auto-Pilot running: Daily {m_w.get('from', '09:30')} -> {m_w.get('to', '10:30')} (Fallback: {a_w.get('from', '16:30')} -> {a_w.get('to', '17:30')} IST)."
+    elif scheduler_key == "scheduler_elite":
+        t_val = state.get("trigger_time", "21:32")
+        b_val = state.get("target_battles", 3)
+        cmd = [sys.executable, script_path, "--service", "elite", "--time", str(t_val), "--battles", str(b_val)]
+        msg = f"Elite Battle scheduler running: Daily {t_val} IST."
+    elif scheduler_key == "scheduler_mail":
+        t_val = state.get("trigger_time", "21:45")
+        cmd = [sys.executable, script_path, "--service", "mail", "--mail-time", str(t_val)]
+        msg = f"Mail Auto-Claimer running: Daily {t_val} IST."
+    else:
+        f_val = state.get("from_time") or state.get("trigger_time", "19:00")
+        t_val = state.get("to_time", "19:30")
+        cmd = [sys.executable, script_path, "--service", "gym", "--gym-from", str(f_val), "--gym-to", str(t_val)]
+        state["skip_days"] = state.get("skip_days", ["Monday"])
+        msg = f"Gym Battle scheduler running: Indefinite {f_val}–{t_val} IST (Except Monday)."
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=log_handle,
+        stderr=log_handle,
+        stdin=subprocess.DEVNULL,
+        creationflags=creation_flags,
+        env=sub_env
+    )
+    log_handle.close()
+
+    state["status"] = "running"
+    state["pid"] = proc.pid
+    state["start_time"] = format_ist_timestamp()
+    state["user_stopped"] = False
+    state["message"] = msg
+    save_service_state(scheduler_key, state)
+    return state
+
+
+def stop_scheduler_process(scheduler_key: str, reason: str = "stopped manually by user.") -> dict:
+    """Stops a daily scheduler daemon and marks user_stopped=True so it stays paused until restarted."""
+    state = load_service_state(scheduler_key)
+    pid = state.get("pid") or find_running_scheduler_pid(SERVICE_CONFIGS[scheduler_key].get("service_arg", ""))
+    if pid:
+        stop_service_process(pid)
+    state["status"] = "sleep"
+    state["pid"] = None
+    state["user_stopped"] = True
+    state["message"] = f"{state.get('name', scheduler_key)} {reason}"
+    save_service_state(scheduler_key, state)
+    return state
+
+
+def ensure_default_schedulers_active():
+    """
+    Ensures all daily schedulers are active by default on startup or Streamlit Cloud wake-up,
+    unless the user explicitly stopped a scheduler (`user_stopped=True`).
+    """
+    if os.environ.get("REA_SKIP_AUTOSTART") == "1":
+        return
+    for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+        st_data = load_service_state(skey)
+        if st_data.get("status") != "running" and not st_data.get("user_stopped", False):
+            try:
+                start_scheduler_process(skey)
+            except Exception:
+                pass
+
+
 def stop_service_process(pid: int):
     try:
         p = psutil.Process(pid)
@@ -423,6 +544,8 @@ def format_countdown(next_run_dt: datetime.datetime) -> str:
 # ==========================================
 # SIDEBAR NAVIGATION & REAL-TIME STATUS
 # ==========================================
+ensure_default_schedulers_active()
+
 trail_state = load_service_state("trail")
 elite_state = load_service_state("elite")
 league_state = load_service_state("league")
@@ -811,8 +934,27 @@ elif current_service_key == "league":
             "Click **Start League Run** whenever you are ready to resume."
         )
 
+    # Load daily progress directly from pokemon_league_task.json (persists across sleep/wake)
+    league_task = load_league_task()
+    lt_target = int(league_task.get("daily_target", 10))
+    lt_completed = int(league_task.get("completed_today", 0))
+    lt_remaining = int(league_task.get("remaining_today", max(0, lt_target - lt_completed)))
+
+    st.markdown(f"#### 🎯 Today's League Progress (Saved in `pokemon_league_task.json`): {lt_completed} / {lt_target}")
+    st.progress(min(1.0, max(0.0, lt_completed / lt_target if lt_target > 0 else 1.0)))
+    col_lt1, col_lt2, col_lt3 = st.columns(3)
+    with col_lt1:
+        st.metric("Daily Target", f"{lt_target} matches")
+    with col_lt2:
+        st.metric("Completed Today", f"{lt_completed} matches")
+    with col_lt3:
+        st.metric("Remaining Today", f"{lt_remaining} matches")
+
+    if lt_remaining == 0:
+        st.success(f"🎉 Daily League goal ({lt_target}/{lt_target}) is already completed for {league_task.get('date')}!")
+
     # Daily Schedule Information Banner
-    next_league_dt = compute_next_run("09:30")
+    next_league_dt, nxt_win_name, nxt_needed = compute_next_league_trigger(league_task)
     league_countdown = format_countdown(next_league_dt)
     sched_status_icon = "🟢 Active" if sched_league_running else "⚪ Idle"
 
@@ -821,12 +963,12 @@ elif current_service_key == "league":
         <div style="background-color:#161d2b; border:1px solid #10b981; border-radius:8px; padding:14px; margin-bottom:16px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div>
-                    <h4 style="color:#34d399; margin:0 0 4px 0;">⏰ Daily Morning Auto-Schedule: 9:30 AM – 10:30 AM IST</h4>
+                    <h4 style="color:#34d399; margin:0 0 4px 0;">⏰ Daily Auto-Schedule: Morning & Afternoon Fallback</h4>
                     <p style="color:#d1fae5; margin:0; font-size:14px;">
-                        Runs matchmaking continuously between <b>9:30 AM and 10:30 AM IST</b>. Stops immediately when <b>10 successful player matches</b> are cleared or time exceeds <b>10:30 AM</b>.
+                        Plays remaining daily matches automatically. Every player encounter updates <b>pokemon_league_task.json</b> immediately.
                     </p>
                     <p style="color:#a7f3d0; margin:4px 0 0 0; font-size:13px;">
-                        Master Scheduler: <b>{sched_status_icon}</b> | Next Trigger: <b>{next_league_dt.strftime('%b %d, %I:%M %p')} IST</b> (in {league_countdown})
+                        League Auto-Pilot: <b>{sched_status_icon}</b> | Next Trigger: <b>{next_league_dt.strftime('%b %d, %I:%M %p')} IST</b> ({nxt_win_name}, {nxt_needed} needed in {league_countdown})
                     </p>
                 </div>
             </div>
@@ -835,16 +977,18 @@ elif current_service_key == "league":
         unsafe_allow_html=True
     )
 
-    # Parameters
+    # Parameters (default target uses remaining_today from JSON when > 0)
     col_l1, col_l2 = st.columns(2)
     with col_l1:
-        target_val = current_state.get("target_matches", 10)
-        default_m_idx = LEAGUE_MATCH_OPTIONS.index(target_val) if target_val in LEAGUE_MATCH_OPTIONS else 1
+        dynamic_match_options = sorted(set(LEAGUE_MATCH_OPTIONS + ([lt_remaining] if lt_remaining > 0 else [])))
+        desired_default = lt_remaining if lt_remaining > 0 else lt_target
+        default_m_idx = dynamic_match_options.index(desired_default) if desired_default in dynamic_match_options else 0
         matches_selection = st.selectbox(
             "Target Successful Matches:",
-            options=LEAGUE_MATCH_OPTIONS,
+            options=dynamic_match_options,
             index=default_m_idx,
-            disabled=is_running
+            disabled=is_running,
+            help="Defaults to remaining matches left today from pokemon_league_task.json"
         )
 
     with col_l2:
@@ -881,7 +1025,8 @@ elif current_service_key == "league":
                     sys.executable,
                     script_path,
                     "--matches", str(matches_selection),
-                    "--cutoff", str(cutoff_selection).strip()
+                    "--cutoff", str(cutoff_selection).strip(),
+                    "--window", "manual"
                 ]
 
                 proc = subprocess.Popen(
@@ -1258,57 +1403,13 @@ else:
 
     with col_lbtn1:
         if st.button("▶️ Start League Auto-Pilot", type="primary", use_container_width=True, disabled=sched_league_running):
-            ensure_data_dir()
-            sub_env = os.environ.copy()
-            sub_env["PYTHONIOENCODING"] = "utf-8"
-            sub_env["PYTHONUTF8"] = "1"
-            sub_env["PYTHONUNBUFFERED"] = "1"
-
-            log_file = SERVICE_CONFIGS["scheduler_league"]["log_file"]
-            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-
-            creation_flags = 0
-            if sys.platform == "win32":
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-
-            script_path = resolve_script_path("scheduler_league")
-            cmd = [
-                sys.executable,
-                script_path,
-                "--service", "league",
-                "--from-time", str(m_win_data.get("from", "09:30")),
-                "--to-time", str(m_win_data.get("to", "10:30")),
-                "--afternoon-from", str(a_win_data.get("from", "16:30")),
-                "--afternoon-to", str(a_win_data.get("to", "17:30")),
-                "--matches", str(l_target)
-            ]
-
-            proc = subprocess.Popen(
-                cmd,
-                stdout=log_handle,
-                stderr=log_handle,
-                stdin=subprocess.DEVNULL,
-                creationflags=creation_flags,
-                env=sub_env
-            )
-            log_handle.close()
-
-            sched_league_state["status"] = "running"
-            sched_league_state["pid"] = proc.pid
-            sched_league_state["start_time"] = format_ist_timestamp()
-            sched_league_state["message"] = f"League Auto-Pilot running: Daily {m_win_data.get('from', '09:30')} -> {m_win_data.get('to', '10:30')} (Fallback: {a_win_data.get('from', '16:30')} -> {a_win_data.get('to', '17:30')} IST)."
-            save_service_state("scheduler_league", sched_league_state)
+            start_scheduler_process("scheduler_league")
             st.rerun()
 
     with col_lbtn2:
         if st.button("⏹️ Stop League Auto-Pilot", type="secondary", use_container_width=True, disabled=not sched_league_running):
-            if sched_league_running and sched_league_state.get("pid"):
-                stop_service_process(sched_league_state["pid"])
-                sched_league_state["status"] = "sleep"
-                sched_league_state["pid"] = None
-                sched_league_state["message"] = "League Auto-Pilot stopped manually by user."
-                save_service_state("scheduler_league", sched_league_state)
-                st.rerun()
+            stop_scheduler_process("scheduler_league")
+            st.rerun()
 
     # History Expander
     hist = league_task.get("history", [])
@@ -1412,57 +1513,13 @@ else:
 
     with col_ebtn1:
         if st.button("▶️ Start Elite Scheduler", type="primary", use_container_width=True, disabled=sched_elite_running):
-            ensure_data_dir()
-            sub_env = os.environ.copy()
-            sub_env["PYTHONIOENCODING"] = "utf-8"
-            sub_env["PYTHONUTF8"] = "1"
-            sub_env["PYTHONUNBUFFERED"] = "1"
-
-            log_file = SERVICE_CONFIGS["scheduler_elite"]["log_file"]
-            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-
-            creation_flags = 0
-            if sys.platform == "win32":
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-
-            script_path = resolve_script_path("scheduler_elite")
-            t_val = sched_elite_state.get("trigger_time", "21:32")
-            b_val = sched_elite_state.get("target_battles", 3)
-
-            cmd = [
-                sys.executable,
-                script_path,
-                "--service", "elite",
-                "--time", str(t_val),
-                "--battles", str(b_val)
-            ]
-
-            proc = subprocess.Popen(
-                cmd,
-                stdout=log_handle,
-                stderr=log_handle,
-                stdin=subprocess.DEVNULL,
-                creationflags=creation_flags,
-                env=sub_env
-            )
-            log_handle.close()
-
-            sched_elite_state["status"] = "running"
-            sched_elite_state["pid"] = proc.pid
-            sched_elite_state["start_time"] = format_ist_timestamp()
-            sched_elite_state["message"] = f"Elite Battle scheduler running: Daily {t_val} IST."
-            save_service_state("scheduler_elite", sched_elite_state)
+            start_scheduler_process("scheduler_elite")
             st.rerun()
 
     with col_ebtn2:
         if st.button("⏹️ Stop Elite Scheduler", type="secondary", use_container_width=True, disabled=not sched_elite_running):
-            if sched_elite_running and sched_elite_state.get("pid"):
-                stop_service_process(sched_elite_state["pid"])
-                sched_elite_state["status"] = "sleep"
-                sched_elite_state["pid"] = None
-                sched_elite_state["message"] = "Elite Battle scheduler stopped manually by user."
-                save_service_state("scheduler_elite", sched_elite_state)
-                st.rerun()
+            stop_scheduler_process("scheduler_elite")
+            st.rerun()
 
     with st.expander("📄 Elite Scheduler Logs", expanded=False):
         st.code(read_service_logs("scheduler_elite", max_lines=35), language="text")
@@ -1543,35 +1600,13 @@ else:
     col_mbtn1, col_mbtn2, col_mbtn3 = st.columns([1.5, 1.5, 2])
     with col_mbtn1:
         if st.button("▶️ Start Mail Scheduler", type="primary", use_container_width=True, disabled=sched_mail_running):
-            ensure_data_dir()
-            sub_env = os.environ.copy()
-            sub_env["PYTHONIOENCODING"] = "utf-8"
-            sub_env["PYTHONUTF8"] = "1"
-            sub_env["PYTHONUNBUFFERED"] = "1"
-            log_file = SERVICE_CONFIGS["scheduler_mail"]["log_file"]
-            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-            script_path = resolve_script_path("scheduler_mail")
-            t_val = sched_mail_state.get("trigger_time", "21:45")
-            cmd = [sys.executable, script_path, "--service", "mail", "--mail-time", str(t_val)]
-            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-            log_handle.close()
-            sched_mail_state["status"] = "running"
-            sched_mail_state["pid"] = proc.pid
-            sched_mail_state["start_time"] = format_ist_timestamp()
-            sched_mail_state["message"] = f"Mail Auto-Claimer running: Daily {t_val} IST."
-            save_service_state("scheduler_mail", sched_mail_state)
+            start_scheduler_process("scheduler_mail")
             st.rerun()
 
     with col_mbtn2:
         if st.button("⏹️ Stop Mail Scheduler", type="secondary", use_container_width=True, disabled=not sched_mail_running):
-            if sched_mail_running and sched_mail_state.get("pid"):
-                stop_service_process(sched_mail_state["pid"])
-                sched_mail_state["status"] = "sleep"
-                sched_mail_state["pid"] = None
-                sched_mail_state["message"] = "Mail Auto-Claimer stopped manually by user."
-                save_service_state("scheduler_mail", sched_mail_state)
-                st.rerun()
+            stop_scheduler_process("scheduler_mail")
+            st.rerun()
 
     with col_mbtn3:
         if st.button("⚡ Claim All Mail Now", use_container_width=True):
@@ -1697,42 +1732,13 @@ else:
     col_gbtn1, col_gbtn2, col_gbtn3 = st.columns([1.5, 1.5, 2])
     with col_gbtn1:
         if st.button("▶️ Start Gym Scheduler", type="primary", use_container_width=True, disabled=sched_gym_running):
-            ensure_data_dir()
-            sub_env = os.environ.copy()
-            sub_env["PYTHONIOENCODING"] = "utf-8"
-            sub_env["PYTHONUTF8"] = "1"
-            sub_env["PYTHONUNBUFFERED"] = "1"
-            log_file = SERVICE_CONFIGS["scheduler_gym"]["log_file"]
-            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-            script_path = resolve_script_path("scheduler_gym")
-            f_val = sched_gym_state.get("from_time") or sched_gym_state.get("trigger_time", "19:00")
-            t_val = sched_gym_state.get("to_time", "19:30")
-            cmd = [
-                sys.executable, script_path,
-                "--service", "gym",
-                "--gym-from", str(f_val),
-                "--gym-to", str(t_val)
-            ]
-            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-            log_handle.close()
-            sched_gym_state["status"] = "running"
-            sched_gym_state["pid"] = proc.pid
-            sched_gym_state["start_time"] = format_ist_timestamp()
-            sched_gym_state["skip_days"] = ["Monday"]
-            sched_gym_state["message"] = f"Gym Battle scheduler running: Indefinite {f_val}–{t_val} IST (Except Monday)."
-            save_service_state("scheduler_gym", sched_gym_state)
+            start_scheduler_process("scheduler_gym")
             st.rerun()
 
     with col_gbtn2:
         if st.button("⏹️ Stop Gym Scheduler", type="secondary", use_container_width=True, disabled=not sched_gym_running):
-            if sched_gym_running and sched_gym_state.get("pid"):
-                stop_service_process(sched_gym_state["pid"])
-                sched_gym_state["status"] = "sleep"
-                sched_gym_state["pid"] = None
-                sched_gym_state["message"] = "Gym Battle scheduler stopped manually by user."
-                save_service_state("scheduler_gym", sched_gym_state)
-                st.rerun()
+            stop_scheduler_process("scheduler_gym")
+            st.rerun()
 
     with col_gbtn3:
         if st.button("⚡ Run Gym Window Now", use_container_width=True, disabled=gym_running):
@@ -1771,123 +1777,14 @@ else:
     col_m1, col_m2 = st.columns(2)
     with col_m1:
         if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running and sched_mail_running and sched_gym_running)):
-            # Start league if not running
-            if not sched_league_running:
-                ensure_data_dir()
-                sub_env = os.environ.copy()
-                sub_env["PYTHONIOENCODING"] = "utf-8"
-                sub_env["PYTHONUTF8"] = "1"
-                sub_env["PYTHONUNBUFFERED"] = "1"
-                log_file = SERVICE_CONFIGS["scheduler_league"]["log_file"]
-                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-                cmd = [
-                    sys.executable, resolve_script_path("scheduler_league"),
-                    "--service", "league",
-                    "--from-time", str(sched_league_state.get("from_time", "09:30")),
-                    "--to-time", str(sched_league_state.get("to_time", "10:30")),
-                    "--matches", str(sched_league_state.get("target_matches", 10))
-                ]
-                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-                log_handle.close()
-                sched_league_state["status"] = "running"
-                sched_league_state["pid"] = proc.pid
-                sched_league_state["start_time"] = format_ist_timestamp()
-                save_service_state("scheduler_league", sched_league_state)
-
-            # Start elite if not running
-            if not sched_elite_running:
-                ensure_data_dir()
-                sub_env = os.environ.copy()
-                sub_env["PYTHONIOENCODING"] = "utf-8"
-                sub_env["PYTHONUTF8"] = "1"
-                sub_env["PYTHONUNBUFFERED"] = "1"
-                log_file = SERVICE_CONFIGS["scheduler_elite"]["log_file"]
-                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-                cmd = [
-                    sys.executable, resolve_script_path("scheduler_elite"),
-                    "--service", "elite",
-                    "--time", str(sched_elite_state.get("trigger_time", "21:32")),
-                    "--battles", str(sched_elite_state.get("target_battles", 3))
-                ]
-                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-                log_handle.close()
-                sched_elite_state["status"] = "running"
-                sched_elite_state["pid"] = proc.pid
-                sched_elite_state["start_time"] = format_ist_timestamp()
-                save_service_state("scheduler_elite", sched_elite_state)
-
-            # Start mail if not running
-            if not sched_mail_running:
-                ensure_data_dir()
-                sub_env = os.environ.copy()
-                sub_env["PYTHONIOENCODING"] = "utf-8"
-                sub_env["PYTHONUTF8"] = "1"
-                sub_env["PYTHONUNBUFFERED"] = "1"
-                log_file = SERVICE_CONFIGS["scheduler_mail"]["log_file"]
-                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-                cmd = [
-                    sys.executable, resolve_script_path("scheduler_mail"),
-                    "--service", "mail",
-                    "--mail-time", str(sched_mail_state.get("trigger_time", "21:45"))
-                ]
-                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-                log_handle.close()
-                sched_mail_state["status"] = "running"
-                sched_mail_state["pid"] = proc.pid
-                sched_mail_state["start_time"] = format_ist_timestamp()
-                save_service_state("scheduler_mail", sched_mail_state)
-
-            # Start gym if not running
-            if not sched_gym_running:
-                ensure_data_dir()
-                sub_env = os.environ.copy()
-                sub_env["PYTHONIOENCODING"] = "utf-8"
-                sub_env["PYTHONUTF8"] = "1"
-                sub_env["PYTHONUNBUFFERED"] = "1"
-                log_file = SERVICE_CONFIGS["scheduler_gym"]["log_file"]
-                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
-                cmd = [
-                    sys.executable, resolve_script_path("scheduler_gym"),
-                    "--service", "gym",
-                    "--gym-from", str(sched_gym_state.get("from_time") or sched_gym_state.get("trigger_time", "19:00")),
-                    "--gym-to", str(sched_gym_state.get("to_time", "19:30"))
-                ]
-                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
-                log_handle.close()
-                sched_gym_state["status"] = "running"
-                sched_gym_state["pid"] = proc.pid
-                sched_gym_state["start_time"] = format_ist_timestamp()
-                sched_gym_state["skip_days"] = ["Monday"]
-                save_service_state("scheduler_gym", sched_gym_state)
-
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+                start_scheduler_process(skey)
             st.rerun()
 
     with col_m2:
         if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running and not sched_mail_running and not sched_gym_running)):
-            if sched_league_running and sched_league_state.get("pid"):
-                stop_service_process(sched_league_state["pid"])
-                sched_league_state["status"] = "sleep"
-                sched_league_state["pid"] = None
-                save_service_state("scheduler_league", sched_league_state)
-            if sched_elite_running and sched_elite_state.get("pid"):
-                stop_service_process(sched_elite_state["pid"])
-                sched_elite_state["status"] = "sleep"
-                sched_elite_state["pid"] = None
-                save_service_state("scheduler_elite", sched_elite_state)
-            if sched_mail_running and sched_mail_state.get("pid"):
-                stop_service_process(sched_mail_state["pid"])
-                sched_mail_state["status"] = "sleep"
-                sched_mail_state["pid"] = None
-                save_service_state("scheduler_mail", sched_mail_state)
-            if sched_gym_running and sched_gym_state.get("pid"):
-                stop_service_process(sched_gym_state["pid"])
-                sched_gym_state["status"] = "sleep"
-                sched_gym_state["pid"] = None
-                save_service_state("scheduler_gym", sched_gym_state)
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+                stop_scheduler_process(skey, reason="stopped manually via Stop All.")
             st.rerun()
 
 
