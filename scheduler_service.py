@@ -13,7 +13,7 @@ Provides independent daily scheduling for:
   3. Mail Auto-Claimer:
      - Daily trigger time (e.g. 21:45 IST), one-click collects all mail attachments (Cmd 5105).
   4. Gym Battle Scheduler:
-     - Daily trigger time (default 19:00 / 7:00 PM IST), skipping Monday, runs 10 pipelined Gym Battles.
+     - Daily window (default 19:00 – 19:30 IST / 7:00 PM – 7:30 PM), skipping Monday, runs unlimited Gym Battles until cutoff.
 
 Can run as an independent daemon for:
   - --service league : Pokemon League Auto-Pilot only
@@ -270,8 +270,8 @@ def get_default_service_state(service_key: str) -> dict:
             "pid": None,
             "start_time": None,
             "updated_time": None,
-            "trigger_time": "19:00",
-            "target_matches": 10,
+            "from_time": "19:00",
+            "to_time": "19:30",
             "skip_days": skip_days,
             "next_run": format_ist_timestamp(next_dt),
             "last_run": None,
@@ -385,8 +385,8 @@ def run_scheduler_daemon(
     override_time: str | None = None,
     override_battles: int | None = None,
     override_mail_time: str | None = None,
-    override_gym_time: str | None = None,
-    override_gym_matches: int | None = None,
+    override_gym_from: str | None = None,
+    override_gym_to: str | None = None,
     dry_run: bool = False
 ):
     my_pid = os.getpid()
@@ -473,28 +473,32 @@ def run_scheduler_daemon(
             )
 
         elif s_key == "gym":
-            if override_gym_time:
-                s_state["trigger_time"] = override_gym_time
-            if override_gym_matches:
-                s_state["target_matches"] = override_gym_matches
+            if override_gym_from:
+                s_state["from_time"] = override_gym_from
+            elif "from_time" not in s_state:
+                s_state["from_time"] = s_state.get("trigger_time", "19:00")
+            if override_gym_to:
+                s_state["to_time"] = override_gym_to
+            elif "to_time" not in s_state:
+                s_state["to_time"] = "19:30"
             skip_days = s_state.get("skip_days", ["Monday"])
             s_state["skip_days"] = skip_days
             skip_weekdays = parse_skip_weekdays(skip_days)
-            nxt = compute_next_run(s_state.get("trigger_time", "19:00"), skip_weekdays)
+            g_from = s_state["from_time"]
+            g_to = s_state["to_time"]
+            nxt = compute_next_run(g_from, skip_weekdays)
             s_state["next_run"] = format_ist_timestamp(nxt)
             s_state["status"] = "running"
             s_state["pid"] = my_pid
             s_state["start_time"] = format_ist_timestamp()
             skip_txt = ", ".join(skip_days) if skip_days else "None"
             s_state["message"] = (
-                f"Gym Battle scheduler active (Daily {s_state.get('trigger_time', '19:00')} IST, "
-                f"{s_state.get('target_matches', 10)} matches | Except: {skip_txt})."
+                f"Gym Battle scheduler active (Indefinite {g_from}–{g_to} IST | Except: {skip_txt})."
             )
             save_scheduler_state("gym", s_state)
             log_scheduler(
-                f"[+] [Gym Battle Scheduler] Trigger: {s_state.get('trigger_time', '19:00')} IST | "
-                f"Matches: {s_state.get('target_matches', 10)} | Except: {skip_txt} | "
-                f"Next trigger: {s_state['next_run']}", "gym"
+                f"[+] [Gym Battle Scheduler] Window: {g_from}–{g_to} IST (Indefinite) | "
+                f"Except: {skip_txt} | Next trigger: {s_state['next_run']}", "gym"
             )
 
     log_scheduler("=" * 65, target_service)
@@ -697,40 +701,41 @@ def run_scheduler_daemon(
                         break
 
                 elif s_key == "gym":
-                    trigger_time = s_state.get("trigger_time", "19:00")
-                    target_matches = int(s_state.get("target_matches", 10))
+                    g_from = s_state.get("from_time") or s_state.get("trigger_time", "19:00")
+                    g_to = s_state.get("to_time", "19:30")
                     skip_days = s_state.get("skip_days", ["Monday"])
                     skip_weekdays = parse_skip_weekdays(skip_days)
                     last_run = s_state.get("last_run")
                     today_str = now.strftime("%Y-%m-%d")
 
-                    if now_hhmm == trigger_time:
+                    in_gym_window = (now_hhmm == g_from) or is_within_window(g_from, g_to)
+                    if in_gym_window:
                         if now.weekday() in skip_weekdays:
                             if s_state.get("last_skip_date") != today_str:
                                 day_name = now.strftime("%A")
-                                nxt = compute_next_run(trigger_time, skip_weekdays)
+                                nxt = compute_next_run(g_from, skip_weekdays)
                                 s_state["last_skip_date"] = today_str
                                 s_state["next_run"] = format_ist_timestamp(nxt)
                                 save_scheduler_state("gym", s_state)
                                 log_scheduler(
-                                    f"[⏭️] [Gym Battle Scheduler] Skipping {day_name} ({trigger_time} IST) per exclusion rule. "
+                                    f"[⏭️] [Gym Battle Scheduler] Skipping {day_name} ({g_from}–{g_to} IST) per exclusion rule. "
                                     f"Next trigger: {s_state['next_run']}", "gym"
                                 )
                         elif not already_ran_today(last_run):
                             log_scheduler("=" * 65, "gym")
                             log_scheduler(
-                                f"🔔 GYM BATTLE SCHEDULER TRIGGERED ({trigger_time} IST | {target_matches} matches)!", "gym"
+                                f"🔔 GYM BATTLE SCHEDULER TRIGGERED ({g_from} -> {g_to} IST | Indefinite)!", "gym"
                             )
                             log_scheduler("=" * 65, "gym")
 
                             if dry_run:
-                                log_scheduler("[DRY-RUN] Simulated Gym Battle run completed successfully.", "gym")
+                                log_scheduler("[DRY-RUN] Simulated indefinite Gym Battle window completed successfully.", "gym")
                             else:
                                 script_path = resolve_service_script("gym")
                                 cmd = [
                                     sys.executable,
                                     script_path,
-                                    "--matches", str(target_matches),
+                                    "--cutoff", str(g_to),
                                     "--account", account,
                                     "--password", password,
                                     "--server-id", str(server_id)
@@ -746,10 +751,10 @@ def run_scheduler_daemon(
                                 log_scheduler(f"[+] Gym Battle service exited with code: {proc.returncode}", "gym")
 
                             s_state["last_run"] = format_ist_timestamp()
-                            nxt = compute_next_run(trigger_time, skip_weekdays)
+                            nxt = compute_next_run(g_from, skip_weekdays)
                             s_state["next_run"] = format_ist_timestamp(nxt)
                             save_scheduler_state("gym", s_state)
-                            log_scheduler(f"[+] Gym Battle run recorded. Next scheduled trigger: {s_state['next_run']}", "gym")
+                            log_scheduler(f"[+] Gym Battle window recorded. Next scheduled trigger: {s_state['next_run']}", "gym")
                             time.sleep(60)
                             break
 
@@ -780,8 +785,8 @@ def main():
     parser.add_argument("--time", dest="trigger_time", default=None, help="Elite trigger time (HH:MM IST, e.g. 21:32)")
     parser.add_argument("--battles", type=int, default=None, help="Elite target battles (1-4, e.g. 3)")
     parser.add_argument("--mail-time", dest="mail_time", default=None, help="Mail Claim daily trigger time (HH:MM IST, e.g. 21:45)")
-    parser.add_argument("--gym-time", dest="gym_time", default=None, help="Gym Battle daily trigger time (HH:MM IST, e.g. 19:00)")
-    parser.add_argument("--gym-matches", dest="gym_matches", type=int, default=None, help="Gym Battle target matches (e.g. 10)")
+    parser.add_argument("--gym-from", "--gym-time", dest="gym_from", default=None, help="Gym Battle daily start time (HH:MM IST, e.g. 19:00)")
+    parser.add_argument("--gym-to", dest="gym_to", default=None, help="Gym Battle daily cutoff time (HH:MM IST, e.g. 19:30)")
     parser.add_argument("--account", default="tx263424183", help="Account name")
     parser.add_argument("--password", default="380746", help="Account password")
     parser.add_argument("--server-id", default=182, type=int, help="Server ID")
@@ -801,8 +806,8 @@ def main():
         override_time=args.trigger_time,
         override_battles=args.battles,
         override_mail_time=args.mail_time,
-        override_gym_time=args.gym_time,
-        override_gym_matches=args.gym_matches,
+        override_gym_from=args.gym_from,
+        override_gym_to=args.gym_to,
         dry_run=args.dry_run
     )
 
