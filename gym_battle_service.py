@@ -4,9 +4,13 @@ Pokemon Remake / Pocket Pet (com.pocketpet.pocpet)
 Gym Battle Background Service (gym_battle_service.py)
 
 Wraps Gym_battle.py / gym_battle.py without changing its core battle or
-matchmaking logic. Maintains service state in data/gym_state.json and
-activity logs in data/gym_activity.log for the Streamlit dashboard and
-daily scheduler daemon.
+matchmaking logic:
+  - Fixed-match mode: runs N matches via Gym_battle.py directly.
+  - Indefinite window mode (--cutoff HH:MM): runs unlimited pipelined/sequential
+    matches continuously until the IST cutoff time (e.g. 19:00 -> 19:30),
+    then waits for any active battle threads to finish cleanly.
+
+Maintains service state in data/gym_state.json and logs in data/gym_activity.log.
 """
 
 import argparse
@@ -16,6 +20,7 @@ import io
 import json
 import os
 import sys
+import time
 import traceback
 import zoneinfo
 
@@ -31,7 +36,7 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
     except Exception:
         pass
 
-# Ensure scripts dir and project root are on sys.path (supporting Windows & Linux)
+# Ensure scripts dir is prioritized over root forwarder stubs (Windows & Linux)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if os.path.basename(SCRIPT_DIR).lower() == "scripts":
     PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
@@ -73,6 +78,15 @@ def format_ist_timestamp(dt: datetime.datetime | None = None) -> str:
     return dt.strftime("%Y-%m-%d %H:%M:%S IST")
 
 
+def compute_cutoff_datetime(cutoff_str: str) -> datetime.datetime:
+    """Computes the cutoff datetime in IST for HH:MM."""
+    parts = cutoff_str.strip().split(":")
+    hour = int(parts[0])
+    minute = int(parts[1]) if len(parts) > 1 else 0
+    now = get_now_ist()
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
 def ensure_data_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -109,8 +123,9 @@ def get_current_state() -> dict:
     return {
         "status": "sleep",
         "service_name": "gym_battle",
-        "target_matches": 10,
+        "target_matches": "Unlimited",
         "completed_matches": 0,
+        "cutoff_time": "19:30",
         "mode": "pipelined",
         "pid": None,
         "start_time": None,
@@ -163,8 +178,120 @@ class TeeStream(io.TextIOBase):
             pass
 
 
+def _run_indefinite_until_cutoff(
+    cutoff_dt: datetime.datetime,
+    cutoff_str: str,
+    account: str,
+    password: str,
+    server_id: int,
+    max_retries: int,
+    timeout: float,
+    interval: float,
+    match_duration: float,
+    battle_port: int,
+    inter_delay: float,
+    mode: str,
+) -> int:
+    """
+    Runs Gym Battle indefinitely using the exact Gym_battle.py login/matchmaking/battle
+    functions until current IST time reaches `cutoff_dt`.
+    """
+    active_battle_threads = []
+    completed_encounters = 0
+    slot_idx = 0
+
+    print("\n" + "=" * 65)
+    print(f" 🥊 GYM BATTLE INDEFINITE SESSION (Mode: {mode} | Cutoff: {cutoff_str} IST)")
+    print("=" * 65)
+
+    while get_now_ist() < cutoff_dt:
+        slot_idx += 1
+        current_match_num = completed_encounters + 1
+        print("\n" + "#" * 65)
+        print(f" ⚔️ STARTING GYM MATCH #{current_match_num} (SLOT #{slot_idx} | UNTIL {cutoff_str} IST)")
+        print("#" * 65)
+
+        gw_token, s_ip, s_port = gb.gateway_login(account, password, server_id)
+        if not gw_token:
+            print(f"[!] Gateway login failed for Match #{current_match_num}.")
+            time.sleep(2.0)
+            continue
+
+        bot = gb.GymBattleBot(
+            s_ip,
+            s_port,
+            gw_token,
+            server_id,
+            account=account,
+            password=password,
+            battle_port=battle_port,
+            worker_id=current_match_num,
+        )
+        try:
+            bot.login()
+        except Exception as e:
+            print(f"[!] World login error for Match #{current_match_num}: {e}")
+            bot.close()
+            time.sleep(2.0)
+            continue
+
+        matched = False
+        battle_thread = None
+        async_flag = (mode == "pipelined")
+
+        for attempt in range(1, max_retries + 1):
+            if get_now_ist() >= cutoff_dt:
+                break
+            curr_str = time.strftime("%H:%M:%S")
+            print(f"\n[{curr_str}] [M{current_match_num}] [🔍] Match #{current_match_num} -> Queue Attempt {attempt}/{max_retries}...")
+            is_first = (attempt == 1)
+            res = bot.run_single_match(
+                is_first_init=is_first,
+                timeout=timeout,
+                interval=interval,
+                match_duration=match_duration,
+                async_battle=async_flag,
+            )
+            if async_flag:
+                matched, battle_thread = res
+            else:
+                matched = bool(res)
+                battle_thread = None
+
+            if matched:
+                break
+            if attempt < max_retries and get_now_ist() < cutoff_dt:
+                time.sleep(2.0)
+
+        if matched:
+            completed_encounters += 1
+            if battle_thread:
+                active_battle_threads.append(battle_thread)
+            update_state(
+                completed_matches=completed_encounters,
+                message=f"Indefinite Gym run: {completed_encounters} match(es) started (until {cutoff_str} IST)..."
+            )
+            if get_now_ist() < cutoff_dt:
+                time.sleep(inter_delay)
+        else:
+            bot.close()
+            if get_now_ist() < cutoff_dt:
+                time.sleep(2.0)
+
+    print("\n" + "=" * 65)
+    print(f" ⏱️ CUTOFF REACHED ({cutoff_str} IST) — {completed_encounters} GYM MATCH(ES) DISPATCHED")
+    print("=" * 65)
+
+    for t in active_battle_threads:
+        if t.is_alive():
+            t.join()
+
+    return completed_encounters
+
+
 def run_gym_service(
-    matches: int = 10,
+    matches: int | None = 10,
+    cutoff_time_str: str | None = None,
     retries: int = 3,
     account: str = "tx263424183",
     password: str = "380746",
@@ -178,32 +305,36 @@ def run_gym_service(
     dry_run: bool = False,
 ) -> int:
     my_pid = os.getpid()
+    indefinite_mode = bool(cutoff_time_str)
+    target_label = f"Unlimited (until {cutoff_time_str} IST)" if indefinite_mode else str(matches)
+
     log_activity("=" * 65)
     log_activity(f"🥊 GYM BATTLE SERVICE STARTED (PID: {my_pid})")
-    log_activity(f"   Mode: {mode} | Target Matches: {matches} | Retries: {retries}")
+    log_activity(f"   Mode: {mode} | Target: {target_label} | Retries: {retries}")
     log_activity(f"   Account: {account} | Server ID: {server_id}")
     log_activity("=" * 65)
 
     update_state(
         status="running",
         service_name="gym_battle",
-        target_matches=matches,
+        target_matches="Unlimited" if indefinite_mode else matches,
         completed_matches=0,
+        cutoff_time=cutoff_time_str,
         mode=mode,
         pid=my_pid,
         start_time=format_ist_timestamp(),
         device_login_alert=False,
-        message=f"Running Gym Battle ({mode} mode, target: {matches} matches)..."
+        message=f"Running Gym Battle ({mode}, target: {target_label})..."
     )
 
     if dry_run:
-        log_activity("[DRY-RUN] Simulated Gym Battle service execution (no network calls).")
+        log_activity(f"[DRY-RUN] Simulated Gym Battle service ({target_label}, no network calls).")
         update_state(
             status="sleep",
             pid=None,
             completed_matches=0,
             last_run=format_ist_timestamp(),
-            message="Dry-run Gym Battle cycle completed."
+            message=f"Dry-run Gym Battle cycle completed ({target_label})."
         )
         return 0
 
@@ -214,12 +345,28 @@ def run_gym_service(
         tee_err = TeeStream(sys.stderr, LOG_FILE)
 
         with contextlib.redirect_stdout(tee_out), contextlib.redirect_stderr(tee_err):
-            if mode == "pipelined":
+            if indefinite_mode:
+                cutoff_dt = compute_cutoff_datetime(cutoff_time_str)
+                completed = _run_indefinite_until_cutoff(
+                    cutoff_dt=cutoff_dt,
+                    cutoff_str=cutoff_time_str,
+                    account=account,
+                    password=password,
+                    server_id=server_id,
+                    max_retries=retries,
+                    timeout=timeout,
+                    interval=interval,
+                    match_duration=match_duration,
+                    battle_port=battle_port,
+                    inter_delay=inter_delay,
+                    mode=mode,
+                )
+            elif mode == "pipelined":
                 completed = gb.run_pipelined_gym_session(
                     account=account,
                     password=password,
                     server_id=server_id,
-                    total_matches=matches,
+                    total_matches=matches or 10,
                     max_retries=retries,
                     timeout=timeout,
                     interval=interval,
@@ -243,7 +390,7 @@ def run_gym_service(
                 try:
                     bot.login()
                     completed = bot.play_matches(
-                        total_matches=matches,
+                        total_matches=matches or 10,
                         max_retries=retries,
                         timeout=timeout,
                         interval=interval,
@@ -252,7 +399,11 @@ def run_gym_service(
                 finally:
                     bot.close()
 
-        summary_msg = f"Completed Gym Battle run: {completed}/{matches} match(es) finished."
+        summary_msg = (
+            f"Completed Gym Battle window (until {cutoff_time_str} IST): {completed} match(es) played."
+            if indefinite_mode
+            else f"Completed Gym Battle run: {completed}/{matches} match(es) finished."
+        )
         log_activity(f"[+] {summary_msg}")
         update_state(
             status="sleep",
@@ -283,7 +434,8 @@ def run_gym_service(
 
 def main():
     parser = argparse.ArgumentParser(description="Pokemon Remake - Gym Battle Background Service")
-    parser.add_argument("--matches", "-n", default=10, type=int, help="Number of valid matches to play (default: 10)")
+    parser.add_argument("--matches", "-n", default=10, type=int, help="Number of valid matches (ignored when --cutoff is set)")
+    parser.add_argument("--cutoff", default=None, help="Cutoff time in 24-hr HH:MM IST for indefinite window mode (e.g. 19:30)")
     parser.add_argument("--retries", "-r", default=3, type=int, help="Max matchmaking queue retries per slot (default: 3)")
     parser.add_argument("--account", "-a", default="tx263424183", help="Account username")
     parser.add_argument("--password", "-p", default="380746", help="Account password")
@@ -299,6 +451,7 @@ def main():
 
     run_gym_service(
         matches=args.matches,
+        cutoff_time_str=args.cutoff,
         retries=args.retries,
         account=args.account,
         password=args.password,
