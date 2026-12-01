@@ -77,6 +77,7 @@ def get_default_task_for_today(today_str: str | None = None) -> dict:
             "matches_cleared": 0,
             "last_run": None
         },
+        "manual_cleared": 0,
         "history": []
     }
 
@@ -148,21 +149,15 @@ def save_league_task(task: dict):
 
 def record_matches_cleared(
     matches_cleared_in_session: int,
-    window_name: str | None = None
+    window_name: str | None = None,
+    mark_window_finished: bool = True,
 ) -> dict:
-    """Records matches cleared in a session and recalculates remaining target."""
+    """
+    Records matches cleared (can be called with 1 immediately per player encounter)
+    and recalculates completed_today / remaining_today in pokemon_league_task.json.
+    """
     task = load_league_task()
-
-    if window_name == "morning":
-        m_win = task.setdefault("morning_window", {})
-        m_win["matches_cleared"] = m_win.get("matches_cleared", 0) + matches_cleared_in_session
-        m_win["last_run"] = format_ist_timestamp()
-        m_win["status"] = "finished"
-    elif window_name == "afternoon":
-        a_win = task.setdefault("afternoon_window", {})
-        a_win["matches_cleared"] = a_win.get("matches_cleared", 0) + matches_cleared_in_session
-        a_win["last_run"] = format_ist_timestamp()
-        a_win["status"] = "finished"
+    now_ts = format_ist_timestamp()
 
     # Update overall day counters
     completed = task.get("completed_today", 0) + matches_cleared_in_session
@@ -170,14 +165,44 @@ def record_matches_cleared(
     task["completed_today"] = completed
     task["remaining_today"] = max(0, target - completed)
 
+    if window_name == "morning":
+        m_win = task.setdefault("morning_window", {})
+        m_win["matches_cleared"] = m_win.get("matches_cleared", 0) + matches_cleared_in_session
+        m_win["last_run"] = now_ts
+        m_win["status"] = "finished" if (mark_window_finished or task["remaining_today"] == 0) else "running"
+    elif window_name == "afternoon":
+        a_win = task.setdefault("afternoon_window", {})
+        a_win["matches_cleared"] = a_win.get("matches_cleared", 0) + matches_cleared_in_session
+        a_win["last_run"] = now_ts
+        a_win["status"] = "finished" if (mark_window_finished or task["remaining_today"] == 0) else "running"
+    elif window_name == "manual":
+        task["manual_cleared"] = task.get("manual_cleared", 0) + matches_cleared_in_session
+
     if task["remaining_today"] == 0:
         task["daily_status"] = "completed"
-        # If target reached in morning, afternoon window is not needed
-        if window_name == "morning":
+        # If target reached in morning or manually before afternoon, afternoon window is not needed
+        if window_name == "morning" or task.get("afternoon_window", {}).get("status") == "pending":
             task.setdefault("afternoon_window", {})["status"] = "not_needed"
     else:
         task["daily_status"] = "in_progress"
 
+    save_league_task(task)
+    return task
+
+
+def finalize_league_window(window_name: str | None = None) -> dict:
+    """Marks a scheduled window finished at cutoff/exit without altering match counts."""
+    task = load_league_task()
+    if window_name == "morning":
+        m_win = task.setdefault("morning_window", {})
+        m_win["status"] = "finished"
+        m_win["last_run"] = format_ist_timestamp()
+        if task.get("remaining_today", 0) == 0:
+            task.setdefault("afternoon_window", {})["status"] = "not_needed"
+    elif window_name == "afternoon":
+        a_win = task.setdefault("afternoon_window", {})
+        a_win["status"] = "finished"
+        a_win["last_run"] = format_ist_timestamp()
     save_league_task(task)
     return task
 
