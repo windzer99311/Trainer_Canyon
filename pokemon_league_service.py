@@ -192,6 +192,7 @@ def run_single_league_encounter(
     timeout: float = 40.0,
     interval: float = 1.0,
     match_duration: float = 60.0,
+    on_encounter=None,
 ) -> bool:
     """
     Attempts to queue and encounter a player.
@@ -238,6 +239,11 @@ def run_single_league_encounter(
                 matched = True
                 battle_key = derived
                 log_activity(f"[🎯] PLAYER ENCOUNTERED! (Cmd 1902 verified on HB #{hb_count}, {len(resp)} bytes)")
+                if on_encounter is not None:
+                    try:
+                        on_encounter()
+                    except Exception as cb_err:
+                        log_activity(f"[-] Encounter callback error: {cb_err}")
                 break
 
         time.sleep(interval)
@@ -345,20 +351,36 @@ def run_league_service(
             try:
                 bot.login()
                 is_first_attempt = (queue_attempts == 1 or completed_matches == 0)
+
+                def _record_encounter_immediately():
+                    from pokemon_league_task import record_matches_cleared
+                    task_st = record_matches_cleared(1, window_name=window, mark_window_finished=False)
+                    new_count = completed_matches + 1
+                    update_state(
+                        completed_matches=new_count,
+                        message=(
+                            f"Encounter #{new_count} logged! Today: "
+                            f"{task_st['completed_today']}/{task_st['daily_target']} "
+                            f"({task_st['remaining_today']} remaining)"
+                        )
+                    )
+                    log_activity(
+                        f"[📊] Saved immediately to pokemon_league_task.json: "
+                        f"{task_st['completed_today']}/{task_st['daily_target']} completed today "
+                        f"({task_st['remaining_today']} remaining)."
+                    )
+
                 matched = run_single_league_encounter(
                     bot,
                     is_first_init=is_first_attempt,
                     timeout=timeout,
                     interval=interval,
-                    match_duration=match_duration
+                    match_duration=match_duration,
+                    on_encounter=_record_encounter_immediately,
                 )
 
                 if matched:
                     completed_matches += 1
-                    update_state(
-                        completed_matches=completed_matches,
-                        message=f"Match #{completed_matches} cleared! ({completed_matches}/{target_matches})"
-                    )
                     log_activity(f"[🎉] MATCH #{completed_matches}/{target_matches} OFFICIALLY LOGGED!")
                     if completed_matches < target_matches:
                         log_activity("[*] Waiting 2.0s before initiating next match search...")
@@ -376,17 +398,16 @@ def run_league_service(
         else:
             summary = f"Session concluded at cutoff: {completed_matches}/{target_matches} matches cleared in {queue_attempts} queue attempts."
 
-        # Automatically update Pokemon_League_Task tracker
-        if completed_matches > 0:
-            try:
-                from pokemon_league_task import record_matches_cleared
-                task_st = record_matches_cleared(completed_matches, window_name=window)
-                log_activity(
-                    f"[📊] Pokemon_League_Task Updated: {task_st['completed_today']}/{task_st['daily_target']} "
-                    f"matches completed today ({task_st['remaining_today']} remaining)."
-                )
-            except Exception as e:
-                log_activity(f"[-] Could not update pokemon_league_task: {e}")
+        # Finalize scheduled window status without double-counting matches
+        try:
+            from pokemon_league_task import finalize_league_window
+            task_st = finalize_league_window(window_name=window)
+            log_activity(
+                f"[📊] Pokemon_League_Task Finalized: {task_st['completed_today']}/{task_st['daily_target']} "
+                f"matches completed today ({task_st['remaining_today']} remaining)."
+            )
+        except Exception as e:
+            log_activity(f"[-] Could not finalize pokemon_league_task: {e}")
 
         log_activity(f"[+] {summary}")
         update_state(
@@ -400,12 +421,11 @@ def run_league_service(
     except DeviceLoginKickException as e:
         alert_msg = "DEVICE LOGIN DETECTED: You logged into the game from your mobile device! Service stopped immediately."
         log_activity(f"[ALERT] {alert_msg}")
-        if completed_matches > 0:
-            try:
-                from pokemon_league_task import record_matches_cleared
-                record_matches_cleared(completed_matches, window_name=window)
-            except Exception:
-                pass
+        try:
+            from pokemon_league_task import finalize_league_window
+            finalize_league_window(window_name=window)
+        except Exception:
+            pass
         update_state(
             status="sleep",
             pid=None,
@@ -418,12 +438,11 @@ def run_league_service(
         err_msg = f"Pokemon League service encountered an error: {e}"
         log_activity(f"[-] {err_msg}")
         log_activity(f"Traceback:\n{tb}")
-        if completed_matches > 0:
-            try:
-                from pokemon_league_task import record_matches_cleared
-                record_matches_cleared(completed_matches, window_name=window)
-            except Exception:
-                pass
+        try:
+            from pokemon_league_task import finalize_league_window
+            finalize_league_window(window_name=window)
+        except Exception:
+            pass
         update_state(
             status="sleep",
             pid=None,
