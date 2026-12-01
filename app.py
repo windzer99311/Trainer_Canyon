@@ -5,7 +5,8 @@ Provides stateless control with persistent background execution for:
   1. Legendary Trail (Mythical Animal Trial)
   2. Elite Battle (Elite Four Auto-Battler - Daily 9:32 PM)
   3. Pokemon League (Matchmaking & Dual-Socket Battle - Daily 9:30 AM – 10:30 AM)
-  4. Multi-Service Daily Automation Scheduler
+  4. Gym Battle (Dual-Socket Multi-Match Bot - Daily 7:00 PM except Monday)
+  5. Multi-Service Daily Automation Scheduler
 """
 
 import datetime
@@ -143,6 +144,29 @@ SERVICE_CONFIGS = {
         "process_pattern": "scheduler_service",
         "service_arg": "mail",
     },
+    "gym": {
+        "title": "Gym_battle",
+        "name": "Gym Battle",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "gym_battle_service.py"),
+            os.path.join(PROJECT_ROOT, "gym_battle_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "gym_state.json"),
+        "log_file": os.path.join(DATA_DIR, "gym_activity.log"),
+        "process_pattern": "gym_battle_service",
+    },
+    "scheduler_gym": {
+        "title": "Gym_Scheduler",
+        "name": "Gym Battle Scheduler",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "scheduler_service.py"),
+            os.path.join(PROJECT_ROOT, "scheduler_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "scheduler_gym_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_gym.log"),
+        "process_pattern": "scheduler_service",
+        "service_arg": "gym",
+    },
     "scheduler": {
         "title": "Daily_Scheduler",
         "name": "Daily Schedulers",
@@ -160,6 +184,7 @@ SERVICE_CONFIGS = {
 LAYER_OPTIONS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 ELITE_BATTLE_OPTIONS = [1, 2, 3, 4]
 LEAGUE_MATCH_OPTIONS = [5, 10, 15, 20]
+GYM_MATCH_OPTIONS = [5, 10, 15, 20]
 
 st.set_page_config(
     page_title="REA Bot Services",
@@ -275,6 +300,28 @@ def load_service_state(service_key: str) -> dict:
             "last_run": None,
             "message": "Mail Auto-Claimer is idle (sleep)."
         })
+    elif service_key == "gym":
+        default_state.update({
+            "service_name": "gym_battle",
+            "target_matches": 10,
+            "completed_matches": 0,
+            "mode": "pipelined",
+            "last_run": None,
+            "message": "Gym Battle service is idle (sleep)."
+        })
+    elif service_key == "scheduler_gym":
+        skip_days = ["Monday"]
+        next_dt = compute_next_run("19:00", parse_skip_weekdays(skip_days))
+        default_state.update({
+            "service": "gym",
+            "name": "Gym Battle Daily Scheduler",
+            "trigger_time": "19:00",
+            "target_matches": 10,
+            "skip_days": skip_days,
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Gym Battle scheduler is idle (sleep)."
+        })
     elif service_key == "scheduler":
         default_state.update({"schedules": {}})
     return default_state
@@ -312,18 +359,51 @@ def stop_service_process(pid: int):
         pass
 
 
-def compute_next_run(target_time_str: str) -> datetime.datetime:
+WEEKDAY_NAME_TO_INT = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
+
+
+def parse_skip_weekdays(skip_days: list[str] | None) -> set[int]:
+    if not skip_days:
+        return set()
+    return {
+        WEEKDAY_NAME_TO_INT[str(d).strip().lower()]
+        for d in skip_days
+        if str(d).strip().lower() in WEEKDAY_NAME_TO_INT
+    }
+
+
+def is_valid_hhmm(time_str: str) -> bool:
+    parts = time_str.strip().split(":")
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return False
+    h, m = int(parts[0]), int(parts[1])
+    return 0 <= h <= 23 and 0 <= m <= 59
+
+
+def compute_next_run(target_time_str: str, skip_weekdays: set[int] | None = None) -> datetime.datetime:
     parts = target_time_str.strip().split(":")
     hour = int(parts[0])
     minute = int(parts[1]) if len(parts) > 1 else 0
 
     now = get_now_ist()
-    target_today = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
-    if now >= target_today:
-        return target_today + datetime.timedelta(days=1)
-    else:
-        return target_today
+    if now >= target:
+        target += datetime.timedelta(days=1)
+
+    if skip_weekdays and len(skip_weekdays) < 7:
+        while target.weekday() in skip_weekdays:
+            target += datetime.timedelta(days=1)
+
+    return target
 
 
 def format_countdown(next_run_dt: datetime.datetime) -> str:
@@ -345,23 +425,27 @@ def format_countdown(next_run_dt: datetime.datetime) -> str:
 trail_state = load_service_state("trail")
 elite_state = load_service_state("elite")
 league_state = load_service_state("league")
+gym_state = load_service_state("gym")
 sched_league_state = load_service_state("scheduler_league")
 sched_elite_state = load_service_state("scheduler_elite")
 sched_mail_state = load_service_state("scheduler_mail")
+sched_gym_state = load_service_state("scheduler_gym")
 
 trail_running = (trail_state.get("status") == "running")
 elite_running = (elite_state.get("status") == "running")
 league_running = (league_state.get("status") == "running")
+gym_running = (gym_state.get("status") == "running")
 sched_league_running = (sched_league_state.get("status") == "running")
 sched_elite_running = (sched_elite_state.get("status") == "running")
 sched_mail_running = (sched_mail_state.get("status") == "running")
-scheduler_running = sched_league_running or sched_elite_running or sched_mail_running
+sched_gym_running = (sched_gym_state.get("status") == "running")
+scheduler_running = sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running
 
 st.sidebar.title("⚡ Game Bot Services")
 selected_service_name = st.sidebar.radio(
     "Choose Service:",
-    ["Legendary Trail", "Elite Battle", "Pokemon League", "Daily Schedulers"],
-    index=3
+    ["Legendary Trail", "Elite Battle", "Pokemon League", "Gym Battle", "Daily Schedulers"],
+    index=4
 )
 
 st.sidebar.markdown("---")
@@ -369,11 +453,13 @@ st.sidebar.markdown("### Manual Services")
 st.sidebar.markdown(f"**Legendary Trail:** {'🟢 running' if trail_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Elite Battle:** {'🟢 running' if elite_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Pokemon League:** {'🟢 running' if league_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**Gym Battle:** {'🟢 running' if gym_running else '⚪ sleep'}")
 st.sidebar.markdown("---")
 st.sidebar.markdown("### Daily Schedulers")
 st.sidebar.markdown(f"**🏆 League Auto-Pilot:** {'🟢 running' if sched_league_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🛡️ Elite Scheduler:** {'🟢 running' if sched_elite_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**📬 Mail Auto-Claim:** {'🟢 running' if sched_mail_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**🥊 Gym Scheduler:** {'🟢 running' if sched_gym_running else '⚪ sleep'}")
 
 now_ist = get_now_ist()
 st.sidebar.markdown("---")
@@ -386,6 +472,8 @@ elif selected_service_name == "Elite Battle":
     current_service_key = "elite"
 elif selected_service_name == "Pokemon League":
     current_service_key = "league"
+elif selected_service_name == "Gym Battle":
+    current_service_key = "gym"
 else:
     current_service_key = "scheduler"
 
@@ -833,15 +921,163 @@ elif current_service_key == "league":
 
 
 # ==========================================
-# SERVICE UI: 4. DAILY SCHEDULERS
+# SERVICE UI: 4. GYM BATTLE
+# ==========================================
+elif current_service_key == "gym":
+    st.title("Gym_battle")
+
+    if is_running:
+        cur_m = current_state.get("completed_matches", 0)
+        tgt_m = current_state.get("target_matches", 10)
+        st.markdown(
+            f"""
+            <div style="background-color:#0e2a18; border:2px solid #28a745; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#28a745; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#28a745; border-radius:50%; margin-right:10px;"></span>
+                    Status: running ({cur_m}/{tgt_m} matches)
+                </h3>
+                <p style="color:#a5d6a7; margin:5px 0 0 22px; font-size:14px;">PID: {current_state.get('pid')} | Started: {current_state.get('start_time')}</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            """
+            <div style="background-color:#1c2024; border:1px solid #495057; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#ced4da; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#6c757d; border-radius:50%; margin-right:10px;"></span>
+                    Status: sleep
+                </h3>
+                <p style="color:#adb5bd; margin:5px 0 0 22px; font-size:14px;">Gym Battle service is idle and ready.</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    cur_g_time = sched_gym_state.get("trigger_time", "19:00")
+    cur_g_skip = sched_gym_state.get("skip_days", ["Monday"])
+    next_gym_dt = compute_next_run(cur_g_time, parse_skip_weekdays(cur_g_skip))
+    gym_countdown = format_countdown(next_gym_dt)
+    gym_sched_icon = "🟢 Active" if sched_gym_running else "⚪ Idle"
+
+    st.markdown(
+        f"""
+        <div style="background-color:#161d2b; border:1px solid #f59e0b; border-radius:8px; padding:14px; margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                    <h4 style="color:#fbbf24; margin:0 0 4px 0;">⏰ Daily Gym Battle Auto-Scheduler (Except Monday)</h4>
+                    <p style="color:#fde68a; margin:0; font-size:14px;">
+                        Runs <b>{sched_gym_state.get('target_matches', 10)} pipelined Gym matches</b> daily at <b>{cur_g_time} IST</b> — automatically skipping <b>{', '.join(cur_g_skip) if cur_g_skip else 'None'}</b>.
+                    </p>
+                    <p style="color:#fcd34d; margin:4px 0 0 0; font-size:13px;">
+                        Gym Scheduler: <b>{gym_sched_icon}</b> | Next Trigger: <b>{next_gym_dt.strftime('%a, %b %d at %I:%M %p')} IST</b> (in {gym_countdown})
+                    </p>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        cur_gym_matches = current_state.get("target_matches", 10)
+        g_idx = GYM_MATCH_OPTIONS.index(cur_gym_matches) if cur_gym_matches in GYM_MATCH_OPTIONS else 1
+        gym_matches_sel = st.selectbox(
+            "Target Matches:",
+            options=GYM_MATCH_OPTIONS,
+            index=g_idx,
+            disabled=is_running,
+            key="manual_gym_matches",
+            help="Total successful Gym player matches to play"
+        )
+    with col_g2:
+        gym_mode_sel = st.selectbox(
+            "Execution Mode:",
+            options=["pipelined", "sequential"],
+            index=0,
+            disabled=is_running,
+            key="manual_gym_mode",
+            help="Uses exact Gym_battle.py logic (pipelined default)"
+        )
+
+    st.markdown("---")
+    col_gbtn1, col_gbtn2 = st.columns([2, 1])
+
+    with col_gbtn1:
+        if st.button("Start Gym Run", type="primary", use_container_width=True, disabled=is_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+
+            log_file = SERVICE_CONFIGS["gym"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+
+            creation_flags = 0
+            if sys.platform == "win32":
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+
+            script_path = resolve_script_path("gym")
+            cmd = [
+                sys.executable,
+                script_path,
+                "--matches", str(gym_matches_sel),
+                "--mode", gym_mode_sel
+            ]
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_handle,
+                stderr=log_handle,
+                stdin=subprocess.DEVNULL,
+                creationflags=creation_flags,
+                env=sub_env
+            )
+            log_handle.close()
+
+            current_state["status"] = "running"
+            current_state["pid"] = proc.pid
+            current_state["target_matches"] = gym_matches_sel
+            current_state["completed_matches"] = 0
+            current_state["mode"] = gym_mode_sel
+            current_state["start_time"] = format_ist_timestamp()
+            current_state["device_login_alert"] = False
+            current_state["message"] = f"Started Gym Battle run ({gym_mode_sel}, {gym_matches_sel} matches)..."
+            save_service_state("gym", current_state)
+            st.rerun()
+
+    with col_gbtn2:
+        if st.button("Stop Gym Run", type="secondary", use_container_width=True, disabled=not is_running):
+            if is_running and current_state.get("pid"):
+                stop_service_process(current_state["pid"])
+                current_state["status"] = "sleep"
+                current_state["pid"] = None
+                current_state["message"] = "Gym Battle stopped manually by user."
+                save_service_state("gym", current_state)
+                st.rerun()
+
+    st.markdown("---")
+    st.markdown("#### Live Activity Logs")
+    st.code(read_service_logs("gym", max_lines=35), language="text")
+
+
+# ==========================================
+# SERVICE UI: 5. DAILY SCHEDULERS
 # ==========================================
 else:
     st.title("Daily_Schedulers")
 
     sched_league_state = load_service_state("scheduler_league")
     sched_elite_state = load_service_state("scheduler_elite")
+    sched_mail_state = load_service_state("scheduler_mail")
+    sched_gym_state = load_service_state("scheduler_gym")
     sched_league_running = (sched_league_state.get("status") == "running")
     sched_elite_running = (sched_elite_state.get("status") == "running")
+    sched_mail_running = (sched_mail_state.get("status") == "running")
+    sched_gym_running = (sched_gym_state.get("status") == "running")
 
     # Load daily league task data
     league_task = load_league_task()
@@ -1330,12 +1566,174 @@ else:
     st.markdown("---")
 
     # -------------------------------------------------------------
-    # SECTION 4: MASTER CONTROLS
+    # SECTION 4: GYM BATTLE DAILY SCHEDULER (EXCEPT MONDAY)
+    # -------------------------------------------------------------
+    st.markdown("## 🥊 Gym Battle Daily Scheduler (Except Monday)")
+
+    cur_g_time = sched_gym_state.get("trigger_time", "19:00")
+    cur_g_skip = sched_gym_state.get("skip_days", ["Monday"])
+    next_g_dt = compute_next_run(cur_g_time, parse_skip_weekdays(cur_g_skip))
+    countdown_g = format_countdown(next_g_dt)
+
+    if sched_gym_running:
+        st.markdown(
+            f"""
+            <div style="background-color:#0e2a18; border:2px solid #28a745; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#28a745; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#28a745; border-radius:50%; margin-right:10px;"></span>
+                    Status: running (Gym Battle Scheduler Active)
+                </h3>
+                <p style="color:#a5d6a7; margin:5px 0 0 22px; font-size:14px;">
+                    PID: {sched_gym_state.get('pid')} | Daily Trigger: {cur_g_time} IST | Except: {', '.join(cur_g_skip) if cur_g_skip else 'None'}
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            """
+            <div style="background-color:#1c2024; border:1px solid #495057; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#ced4da; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#6c757d; border-radius:50%; margin-right:10px;"></span>
+                    Status: sleep (Gym Battle Scheduler Idle)
+                </h3>
+                <p style="color:#adb5bd; margin:5px 0 0 22px; font-size:14px;">Runs Gym Battle daily at 7:00 PM IST (19:00), automatically skipping Monday.</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    st.markdown("#### Schedule Settings (Daily Trigger Time — Editable Anytime)")
+    col_gt, col_gm, col_gsave = st.columns([1.6, 1.2, 1.4])
+
+    with col_gt:
+        gtime_input = st.text_input(
+            "Trigger Time (IST):",
+            value=cur_g_time,
+            key="gtime_input",
+            help="Daily time to start Gym Battle in 24-hr format (e.g. 19:00 for 7:00 PM)"
+        )
+
+    with col_gm:
+        cur_gmatches = sched_gym_state.get("target_matches", 10)
+        gmatch_idx = GYM_MATCH_OPTIONS.index(cur_gmatches) if cur_gmatches in GYM_MATCH_OPTIONS else 1
+        gmatches_choice = st.selectbox(
+            "Target Matches:",
+            options=GYM_MATCH_OPTIONS,
+            index=gmatch_idx,
+            key="sched_gym_matches",
+            help="Number of Gym matches per daily run (default: 10)"
+        )
+
+    with col_gsave:
+        st.write("")
+        st.write("")
+        if st.button("💾 Save Gym Schedule", use_container_width=True):
+            clean_gtime = gtime_input.strip()
+            if is_valid_hhmm(clean_gtime):
+                hh, mm = clean_gtime.split(":")
+                clean_gtime = f"{int(hh):02d}:{int(mm):02d}"
+                skip_days = ["Monday"]
+                nxt = compute_next_run(clean_gtime, parse_skip_weekdays(skip_days))
+                sched_gym_state["trigger_time"] = clean_gtime
+                sched_gym_state["target_matches"] = gmatches_choice
+                sched_gym_state["skip_days"] = skip_days
+                sched_gym_state["next_run"] = format_ist_timestamp(nxt)
+                sched_gym_state["message"] = (
+                    f"Settings saved: Daily {clean_gtime} IST ({gmatches_choice} matches | Except: Monday)."
+                )
+                save_service_state("scheduler_gym", sched_gym_state)
+                st.success(
+                    f"Gym Battle schedule saved! Daily at {clean_gtime} IST except Monday "
+                    f"(Next run: {sched_gym_state['next_run']})"
+                )
+                st.rerun()
+            else:
+                st.error("Please provide a valid 24-hour time in HH:MM format (e.g. 19:00).")
+
+    st.caption(
+        f"🚫 **Excluded Day:** Monday | "
+        f"📅 **Next Scheduled Run:** {next_g_dt.strftime('%a, %b %d, %Y at %I:%M %p')} IST (in {countdown_g}) | "
+        f"**Last Run:** {sched_gym_state.get('last_run') or 'None recorded yet'}"
+    )
+
+    col_gbtn1, col_gbtn2, col_gbtn3 = st.columns([1.5, 1.5, 2])
+    with col_gbtn1:
+        if st.button("▶️ Start Gym Scheduler", type="primary", use_container_width=True, disabled=sched_gym_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["scheduler_gym"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("scheduler_gym")
+            t_val = sched_gym_state.get("trigger_time", "19:00")
+            m_val = sched_gym_state.get("target_matches", 10)
+            cmd = [
+                sys.executable, script_path,
+                "--service", "gym",
+                "--gym-time", str(t_val),
+                "--gym-matches", str(m_val)
+            ]
+            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            sched_gym_state["status"] = "running"
+            sched_gym_state["pid"] = proc.pid
+            sched_gym_state["start_time"] = format_ist_timestamp()
+            sched_gym_state["skip_days"] = ["Monday"]
+            sched_gym_state["message"] = f"Gym Battle scheduler running: Daily {t_val} IST (Except Monday)."
+            save_service_state("scheduler_gym", sched_gym_state)
+            st.rerun()
+
+    with col_gbtn2:
+        if st.button("⏹️ Stop Gym Scheduler", type="secondary", use_container_width=True, disabled=not sched_gym_running):
+            if sched_gym_running and sched_gym_state.get("pid"):
+                stop_service_process(sched_gym_state["pid"])
+                sched_gym_state["status"] = "sleep"
+                sched_gym_state["pid"] = None
+                sched_gym_state["message"] = "Gym Battle scheduler stopped manually by user."
+                save_service_state("scheduler_gym", sched_gym_state)
+                st.rerun()
+
+    with col_gbtn3:
+        if st.button("⚡ Run Gym Battle Now", use_container_width=True, disabled=gym_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["gym"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("gym")
+            m_val = sched_gym_state.get("target_matches", 10)
+            cmd = [sys.executable, script_path, "--matches", str(m_val)]
+            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            gym_state["status"] = "running"
+            gym_state["pid"] = proc.pid
+            gym_state["target_matches"] = m_val
+            gym_state["start_time"] = format_ist_timestamp()
+            save_service_state("gym", gym_state)
+            st.success(f"Manual Gym Battle run ({m_val} matches) triggered!")
+            time.sleep(1)
+            st.rerun()
+
+    with st.expander("📄 Gym Scheduler Logs", expanded=False):
+        st.code(read_service_logs("scheduler_gym", max_lines=35), language="text")
+
+    st.markdown("---")
+
+    # -------------------------------------------------------------
+    # SECTION 5: MASTER CONTROLS
     # -------------------------------------------------------------
     st.markdown("#### Quick Master Controls")
     col_m1, col_m2 = st.columns(2)
     with col_m1:
-        if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running and sched_mail_running)):
+        if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running and sched_mail_running and sched_gym_running)):
             # Start league if not running
             if not sched_league_running:
                 ensure_data_dir()
@@ -1405,10 +1803,34 @@ else:
                 sched_mail_state["start_time"] = format_ist_timestamp()
                 save_service_state("scheduler_mail", sched_mail_state)
 
+            # Start gym if not running
+            if not sched_gym_running:
+                ensure_data_dir()
+                sub_env = os.environ.copy()
+                sub_env["PYTHONIOENCODING"] = "utf-8"
+                sub_env["PYTHONUTF8"] = "1"
+                sub_env["PYTHONUNBUFFERED"] = "1"
+                log_file = SERVICE_CONFIGS["scheduler_gym"]["log_file"]
+                log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+                cmd = [
+                    sys.executable, resolve_script_path("scheduler_gym"),
+                    "--service", "gym",
+                    "--gym-time", str(sched_gym_state.get("trigger_time", "19:00")),
+                    "--gym-matches", str(sched_gym_state.get("target_matches", 10))
+                ]
+                proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+                log_handle.close()
+                sched_gym_state["status"] = "running"
+                sched_gym_state["pid"] = proc.pid
+                sched_gym_state["start_time"] = format_ist_timestamp()
+                sched_gym_state["skip_days"] = ["Monday"]
+                save_service_state("scheduler_gym", sched_gym_state)
+
             st.rerun()
 
     with col_m2:
-        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running and not sched_mail_running)):
+        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running and not sched_mail_running and not sched_gym_running)):
             if sched_league_running and sched_league_state.get("pid"):
                 stop_service_process(sched_league_state["pid"])
                 sched_league_state["status"] = "sleep"
@@ -1424,12 +1846,17 @@ else:
                 sched_mail_state["status"] = "sleep"
                 sched_mail_state["pid"] = None
                 save_service_state("scheduler_mail", sched_mail_state)
+            if sched_gym_running and sched_gym_state.get("pid"):
+                stop_service_process(sched_gym_state["pid"])
+                sched_gym_state["status"] = "sleep"
+                sched_gym_state["pid"] = None
+                save_service_state("scheduler_gym", sched_gym_state)
             st.rerun()
 
 
 # ==========================================
 # AUTO-REFRESH LOOP
 # ==========================================
-if is_running or sched_league_running or sched_elite_running or sched_mail_running:
+if is_running or sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running:
     time.sleep(2)
     st.rerun()
