@@ -191,6 +191,29 @@ SERVICE_CONFIGS = {
         "process_pattern": "scheduler_service",
         "service_arg": "battle_center",
     },
+    "victory_road": {
+        "title": "Victory_Road",
+        "name": "Victory Road",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "victory_road_service.py"),
+            os.path.join(PROJECT_ROOT, "victory_road_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "victory_road_state.json"),
+        "log_file": os.path.join(DATA_DIR, "victory_road_activity.log"),
+        "process_pattern": "victory_road_service",
+    },
+    "scheduler_victory_road": {
+        "title": "VictoryRoad_Scheduler",
+        "name": "Victory Road Daily Scheduler",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "scheduler_service.py"),
+            os.path.join(PROJECT_ROOT, "scheduler_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "scheduler_victory_road_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_victory_road.log"),
+        "process_pattern": "scheduler_service",
+        "service_arg": "victory_road",
+    },
     "scheduler": {
         "title": "Daily_Scheduler",
         "name": "Daily Schedulers",
@@ -482,6 +505,14 @@ def start_scheduler_process(scheduler_key: str) -> dict:
             "--bc-hunt-minutes", str(h_val),
         ]
         msg = f"Battle Center scheduler running: Daily {t_val} IST ({m_val} matches, {h_val}-min hunt)."
+    elif scheduler_key == "scheduler_victory_road":
+        t_val = state.get("trigger_time", "22:00")
+        cmd = [
+            sys.executable, script_path,
+            "--service", "victory_road",
+            "--vr-time", str(t_val),
+        ]
+        msg = f"Victory Road scheduler running: Daily {t_val} IST (Clear + Reset + Claim)."
     else:
         f_val = state.get("from_time") or state.get("trigger_time", "19:00")
         t_val = state.get("to_time", "19:30")
@@ -529,7 +560,7 @@ def ensure_default_schedulers_active():
     """
     if os.environ.get("REA_SKIP_AUTOSTART") == "1":
         return
-    for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
+    for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center", "scheduler_victory_road"):
         st_data = load_service_state(skey)
         if st_data.get("status") != "running" and not st_data.get("user_stopped", False):
             try:
@@ -618,35 +649,40 @@ elite_state = load_service_state("elite")
 league_state = load_service_state("league")
 gym_state = load_service_state("gym")
 bc_state = load_service_state("battle_center")
+vr_state = load_service_state("victory_road")
 sched_league_state = load_service_state("scheduler_league")
 sched_elite_state = load_service_state("scheduler_elite")
 sched_mail_state = load_service_state("scheduler_mail")
 sched_gym_state = load_service_state("scheduler_gym")
 sched_bc_state = load_service_state("scheduler_battle_center")
+sched_vr_state = load_service_state("scheduler_victory_road")
 
 trail_running = (trail_state.get("status") == "running")
 elite_running = (elite_state.get("status") == "running")
 league_running = (league_state.get("status") == "running")
 gym_running = (gym_state.get("status") == "running")
 bc_running = (bc_state.get("status") == "running")
+vr_running = (vr_state.get("status") == "running")
 sched_league_running = (sched_league_state.get("status") == "running")
 sched_elite_running = (sched_elite_state.get("status") == "running")
 sched_mail_running = (sched_mail_state.get("status") == "running")
 sched_gym_running = (sched_gym_state.get("status") == "running")
 sched_bc_running = (sched_bc_state.get("status") == "running")
+sched_vr_running = (sched_vr_state.get("status") == "running")
 scheduler_running = (
     sched_league_running
     or sched_elite_running
     or sched_mail_running
     or sched_gym_running
     or sched_bc_running
+    or sched_vr_running
 )
 
 st.sidebar.title("⚡ Game Bot Services")
 selected_service_name = st.sidebar.radio(
     "Choose Service:",
-    ["Legendary Trail", "Elite Battle", "Pokemon League", "Gym Battle", "Battle Center", "Daily Schedulers"],
-    index=5
+    ["Legendary Trail", "Elite Battle", "Pokemon League", "Gym Battle", "Battle Center", "Victory Road", "Daily Schedulers"],
+    index=6
 )
 
 st.sidebar.markdown("---")
@@ -656,6 +692,7 @@ st.sidebar.markdown(f"**Elite Battle:** {'🟢 running' if elite_running else '�
 st.sidebar.markdown(f"**Pokemon League:** {'🟢 running' if league_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Gym Battle:** {'🟢 running' if gym_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Battle Center:** {'🟢 running' if bc_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**Victory Road:** {'🟢 running' if vr_running else '⚪ sleep'}")
 st.sidebar.markdown("---")
 st.sidebar.markdown("### Daily Schedulers")
 st.sidebar.markdown(f"**🏆 League Auto-Pilot:** {'🟢 running' if sched_league_running else '⚪ sleep'}")
@@ -663,6 +700,7 @@ st.sidebar.markdown(f"**🛡️ Elite Scheduler:** {'🟢 running' if sched_elit
 st.sidebar.markdown(f"**📬 Mail Auto-Claim:** {'🟢 running' if sched_mail_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🥊 Gym Scheduler:** {'🟢 running' if sched_gym_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🏟️ Battle Center:** {'🟢 running' if sched_bc_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**🏔️ Victory Road:** {'🟢 running' if sched_vr_running else '⚪ sleep'}")
 
 now_ist = get_now_ist()
 st.sidebar.markdown("---")
@@ -679,6 +717,8 @@ elif selected_service_name == "Gym Battle":
     current_service_key = "gym"
 elif selected_service_name == "Battle Center":
     current_service_key = "battle_center"
+elif selected_service_name == "Victory Road":
+    current_service_key = "victory_road"
 else:
     current_service_key = "scheduler"
 
@@ -1515,6 +1555,73 @@ elif current_service_key == "battle_center":
 
 
 # ==========================================
+# SERVICE UI: 5b. VICTORY ROAD
+# ==========================================
+elif current_service_key == "victory_road":
+    st.title("Victory_Road")
+    st.caption("Checks undefeated stages -> clears & claims chests; if all 15 cleared -> resets once, clears all 15, and claims all chests.")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Status", "🟢 running" if is_running else "⚪ sleep")
+    c2.metric("Current Stage", f"{current_state.get('current_stage', 0)} / 15")
+    c3.metric("Stages Cleared", str(current_state.get("stages_cleared", 0)))
+    c4.metric("Chests Claimed", str(current_state.get("chests_claimed", 0)))
+
+    st.info(f"**Message:** {current_state.get('message', 'Idle')}")
+    st.caption(f"Last Run: {current_state.get('last_run') or 'None recorded yet'}")
+
+    col_vbtn1, col_vbtn2 = st.columns(2)
+    with col_vbtn1:
+        if st.button("Start Victory Road", type="primary", use_container_width=True, disabled=is_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+
+            log_file = SERVICE_CONFIGS["victory_road"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+
+            creation_flags = 0
+            if sys.platform == "win32":
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+
+            script_path = resolve_script_path("victory_road")
+            proc = subprocess.Popen(
+                [sys.executable, script_path],
+                stdout=log_handle,
+                stderr=log_handle,
+                stdin=subprocess.DEVNULL,
+                creationflags=creation_flags,
+                env=sub_env,
+            )
+            log_handle.close()
+
+            current_state["status"] = "running"
+            current_state["pid"] = proc.pid
+            current_state["phase"] = "starting"
+            current_state["start_time"] = format_ist_timestamp()
+            current_state["message"] = "Started Victory Road automation..."
+            save_service_state("victory_road", current_state)
+            st.rerun()
+
+    with col_vbtn2:
+        if st.button("Stop Victory Road", type="secondary", use_container_width=True, disabled=not is_running):
+            if is_running and current_state.get("pid"):
+                stop_service_process(current_state["pid"])
+                current_state["status"] = "sleep"
+                current_state["phase"] = "idle"
+                current_state["pid"] = None
+                current_state["message"] = "Victory Road stopped manually by user."
+                save_service_state("victory_road", current_state)
+                st.rerun()
+
+    st.markdown("---")
+    st.markdown("#### Live Activity Logs")
+    st.code(read_service_logs("victory_road", max_lines=35), language="text")
+
+
+# ==========================================
 # SERVICE UI: 6. DAILY SCHEDULERS
 # ==========================================
 else:
@@ -1525,11 +1632,13 @@ else:
     sched_mail_state = load_service_state("scheduler_mail")
     sched_gym_state = load_service_state("scheduler_gym")
     sched_bc_state = load_service_state("scheduler_battle_center")
+    sched_vr_state = load_service_state("scheduler_victory_road")
     sched_league_running = (sched_league_state.get("status") == "running")
     sched_elite_running = (sched_elite_state.get("status") == "running")
     sched_mail_running = (sched_mail_state.get("status") == "running")
     sched_gym_running = (sched_gym_state.get("status") == "running")
     sched_bc_running = (sched_bc_state.get("status") == "running")
+    sched_vr_running = (sched_vr_state.get("status") == "running")
 
     # Load daily league task data
     league_task = load_league_task()
@@ -2191,6 +2300,89 @@ else:
     st.markdown("---")
 
     # -------------------------------------------------------------
+    # SECTION 5b: VICTORY ROAD SCHEDULER (DAILY 10:00 PM IST)
+    # -------------------------------------------------------------
+    st.subheader("🏔️ Victory Road Scheduler (Daily 10:00 PM IST)")
+    st.caption(
+        "Checks for undefeated stages first; if any remain, clears & claims chests. "
+        "If all 15 are defeated, resets once, clears all 15, and claims all chests."
+    )
+
+    cur_vr_t = sched_vr_state.get("trigger_time", "22:00")
+    next_vr_dt = compute_next_run(cur_vr_t)
+    countdown_vr = format_countdown(next_vr_dt - now_ist)
+
+    vr_status_badge = "🟢 RUNNING" if sched_vr_running else "⚪ SLEEP"
+    st.markdown(f"**Status:** {vr_status_badge} | **Daily Time:** `{cur_vr_t} IST` | **PID:** `{sched_vr_state.get('pid') or 'None'}`")
+
+    col_vrt, col_vrsave = st.columns([1.5, 1.5])
+    with col_vrt:
+        vrtime_input = st.text_input(
+            "Trigger Time (IST):",
+            value=cur_vr_t,
+            key="vrtime_input",
+            help="Daily start time in 24-hr format (default: 22:00 for 10:00 PM IST)"
+        )
+    with col_vrsave:
+        st.write("")
+        st.write("")
+        if st.button("💾 Save VR Schedule", use_container_width=True):
+            clean_vrtime = vrtime_input.strip()
+            if is_valid_hhmm(clean_vrtime):
+                hh, mm = clean_vrtime.split(":")
+                clean_vrtime = f"{int(hh):02d}:{int(mm):02d}"
+                nxt = compute_next_run(clean_vrtime)
+                sched_vr_state["trigger_time"] = clean_vrtime
+                sched_vr_state["next_run"] = format_ist_timestamp(nxt)
+                sched_vr_state["message"] = f"Settings saved: Daily {clean_vrtime} IST."
+                save_service_state("scheduler_victory_road", sched_vr_state)
+                st.success(f"Victory Road schedule saved! Daily at {clean_vrtime} IST (Next run: {sched_vr_state['next_run']})")
+                st.rerun()
+            else:
+                st.error("Please provide a valid time in 24-hour HH:MM format (e.g. 22:00).")
+
+    st.caption(
+        f"📅 **Next Scheduled Run:** {next_vr_dt.strftime('%b %d, %Y at %I:%M %p')} IST (in {countdown_vr}) | "
+        f"**Last Run:** {sched_vr_state.get('last_run') or 'None recorded yet'}"
+    )
+
+    col_vrbtn1, col_vrbtn2, col_vrbtn3 = st.columns([1.5, 1.5, 2])
+    with col_vrbtn1:
+        if st.button("▶️ Start VR Scheduler", type="primary", use_container_width=True, disabled=sched_vr_running):
+            start_scheduler_process("scheduler_victory_road")
+            st.rerun()
+    with col_vrbtn2:
+        if st.button("⏹️ Stop VR Scheduler", type="secondary", use_container_width=True, disabled=not sched_vr_running):
+            stop_scheduler_process("scheduler_victory_road")
+            st.rerun()
+    with col_vrbtn3:
+        if st.button("⚡ Run Victory Road Now", use_container_width=True, disabled=vr_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["victory_road"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("victory_road")
+            proc = subprocess.Popen([sys.executable, script_path], stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            vr_state["status"] = "running"
+            vr_state["pid"] = proc.pid
+            vr_state["phase"] = "starting"
+            vr_state["start_time"] = format_ist_timestamp()
+            save_service_state("victory_road", vr_state)
+            st.success("Manual Victory Road run started!")
+            time.sleep(1)
+            st.rerun()
+
+    with st.expander("📄 Victory Road Scheduler Logs", expanded=False):
+        st.code(read_service_logs("scheduler_victory_road", max_lines=35), language="text")
+
+    st.markdown("---")
+
+    # -------------------------------------------------------------
     # SECTION 6: MASTER CONTROLS
     # -------------------------------------------------------------
     st.markdown("#### Quick Master Controls")
@@ -2202,9 +2394,10 @@ else:
             and sched_mail_running
             and sched_gym_running
             and sched_bc_running
+            and sched_vr_running
         )
         if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=all_sched_running):
-            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center", "scheduler_victory_road"):
                 start_scheduler_process(skey)
             st.rerun()
 
@@ -2215,9 +2408,10 @@ else:
             or sched_mail_running
             or sched_gym_running
             or sched_bc_running
+            or sched_vr_running
         )
         if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not any_sched_running)):
-            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center", "scheduler_victory_road"):
                 stop_scheduler_process(skey, reason="stopped manually via Stop All.")
             st.rerun()
 
@@ -2225,6 +2419,6 @@ else:
 # ==========================================
 # AUTO-REFRESH LOOP
 # ==========================================
-if is_running or sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running or sched_bc_running:
+if is_running or sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running or sched_bc_running or sched_vr_running:
     time.sleep(2)
     st.rerun()
