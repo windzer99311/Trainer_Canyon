@@ -14,13 +14,16 @@ Provides independent daily scheduling for:
      - Daily trigger time (e.g. 21:45 IST), one-click collects all mail attachments (Cmd 5105).
   4. Gym Battle Scheduler:
      - Daily window (default 19:00 – 19:30 IST / 7:00 PM – 7:30 PM), skipping Monday, runs unlimited Gym Battles until cutoff.
+  5. Battle Center Best-Point Scheduler:
+     - Daily trigger time (default 21:50 IST / 9:50 PM), plays 3 best-point Battle Center matches (6-min hunt + 5-min CD).
 
 Can run as an independent daemon for:
-  - --service league : Pokemon League Auto-Pilot only
-  - --service elite  : Elite Battle Scheduler only
-  - --service mail   : Mail Auto-Claimer only
-  - --service gym    : Gym Battle Scheduler only
-  - --service all    : All services simultaneously
+  - --service league        : Pokemon League Auto-Pilot only
+  - --service elite         : Elite Battle Scheduler only
+  - --service mail          : Mail Auto-Claimer only
+  - --service gym           : Gym Battle Scheduler only
+  - --service battle_center : Battle Center Best-Point Scheduler only
+  - --service all           : All services simultaneously
 """
 
 import argparse
@@ -83,6 +86,10 @@ SERVICE_FILES = {
     "gym": {
         "state_file": os.path.join(DATA_DIR, "scheduler_gym_state.json"),
         "log_file": os.path.join(DATA_DIR, "scheduler_gym.log"),
+    },
+    "battle_center": {
+        "state_file": os.path.join(DATA_DIR, "scheduler_battle_center_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_battle_center.log"),
     },
 }
 
@@ -278,6 +285,22 @@ def get_default_service_state(service_key: str) -> dict:
             "last_skip_date": None,
             "message": "Gym Battle scheduler is idle (sleep)."
         }
+    elif service_key == "battle_center":
+        next_dt = compute_next_run("21:50")
+        return {
+            "service": "battle_center",
+            "name": "Battle Center Best-Point Scheduler",
+            "status": "sleep",
+            "pid": None,
+            "start_time": None,
+            "updated_time": None,
+            "trigger_time": "21:50",
+            "target_matches": 3,
+            "hunt_minutes": 6,
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Battle Center scheduler is idle (sleep)."
+        }
     return {}
 
 
@@ -325,12 +348,14 @@ def save_scheduler_state(service_key: str, state: dict):
         elite_st = load_scheduler_state("elite") if service_key != "elite" else state
         mail_st = load_scheduler_state("mail") if service_key != "mail" else state
         gym_st = load_scheduler_state("gym") if service_key != "gym" else state
+        bc_st = load_scheduler_state("battle_center") if service_key != "battle_center" else state
         summary = {
             "updated_time": format_ist_timestamp(),
             "league": league_st,
             "elite": elite_st,
             "mail": mail_st,
-            "gym": gym_st
+            "gym": gym_st,
+            "battle_center": bc_st,
         }
         temp_global = GLOBAL_STATE_FILE + ".tmp"
         with open(temp_global, "w", encoding="utf-8") as f:
@@ -361,6 +386,11 @@ def resolve_service_script(service_name: str) -> str:
             os.path.join(PROJECT_ROOT, "scripts", "gym_battle_service.py"),
             os.path.join(PROJECT_ROOT, "gym_battle_service.py"),
         ]
+    elif service_name == "battle_center":
+        candidates = [
+            os.path.join(PROJECT_ROOT, "scripts", "battle_center_service.py"),
+            os.path.join(PROJECT_ROOT, "battle_center_service.py"),
+        ]
     else:
         candidates = [
             os.path.join(PROJECT_ROOT, "scripts", "legendary_trail_service.py"),
@@ -387,6 +417,9 @@ def run_scheduler_daemon(
     override_mail_time: str | None = None,
     override_gym_from: str | None = None,
     override_gym_to: str | None = None,
+    override_bc_time: str | None = None,
+    override_bc_matches: int | None = None,
+    override_bc_hunt_minutes: int | None = None,
     dry_run: bool = False
 ):
     my_pid = os.getpid()
@@ -394,7 +427,7 @@ def run_scheduler_daemon(
     log_scheduler(f"⏰ DAILY AUTOMATION SCHEDULER DAEMON STARTED (PID: {my_pid})", target_service)
     log_scheduler(f"   Target Service: {target_service.upper()} | Timezone: IST (UTC+05:30)", target_service)
 
-    active_keys = ["league", "elite", "mail", "gym"] if target_service == "all" else [target_service]
+    active_keys = ["league", "elite", "mail", "gym", "battle_center"] if target_service == "all" else [target_service]
 
     # Initialize states and apply CLI overrides
     for s_key in active_keys:
@@ -499,6 +532,33 @@ def run_scheduler_daemon(
             log_scheduler(
                 f"[+] [Gym Battle Scheduler] Window: {g_from}–{g_to} IST (Indefinite) | "
                 f"Except: {skip_txt} | Next trigger: {s_state['next_run']}", "gym"
+            )
+
+        elif s_key == "battle_center":
+            if override_bc_time:
+                s_state["trigger_time"] = override_bc_time
+            if override_bc_matches:
+                s_state["target_matches"] = override_bc_matches
+            if override_bc_hunt_minutes:
+                s_state["hunt_minutes"] = override_bc_hunt_minutes
+            bc_time = s_state.get("trigger_time", "21:50")
+            bc_matches = s_state.get("target_matches", 3)
+            bc_hunt = s_state.get("hunt_minutes", 6)
+            nxt = compute_next_run(bc_time)
+            s_state["trigger_time"] = bc_time
+            s_state["target_matches"] = bc_matches
+            s_state["hunt_minutes"] = bc_hunt
+            s_state["next_run"] = format_ist_timestamp(nxt)
+            s_state["status"] = "running"
+            s_state["pid"] = my_pid
+            s_state["start_time"] = format_ist_timestamp()
+            s_state["message"] = (
+                f"Battle Center scheduler active (Daily {bc_time} IST | {bc_matches} best-point matches, {bc_hunt}-min hunt)."
+            )
+            save_scheduler_state("battle_center", s_state)
+            log_scheduler(
+                f"[+] [Battle Center Scheduler] Trigger: {bc_time} IST | Matches: {bc_matches} | "
+                f"Hunt: {bc_hunt} min | Next trigger: {s_state['next_run']}", "battle_center"
             )
 
     log_scheduler("=" * 65, target_service)
@@ -758,6 +818,51 @@ def run_scheduler_daemon(
                             time.sleep(60)
                             break
 
+                elif s_key == "battle_center":
+                    trigger_time = s_state.get("trigger_time", "21:50")
+                    bc_matches = s_state.get("target_matches", 3)
+                    bc_hunt = s_state.get("hunt_minutes", 6)
+                    last_run = s_state.get("last_run")
+
+                    if now_hhmm == trigger_time and not already_ran_today(last_run):
+                        log_scheduler("=" * 65, "battle_center")
+                        log_scheduler(
+                            f"🔔 BATTLE CENTER BEST-POINT SCHEDULER TRIGGERED ({trigger_time} IST)!",
+                            "battle_center"
+                        )
+                        log_scheduler("=" * 65, "battle_center")
+
+                        if dry_run:
+                            log_scheduler("[DRY-RUN] Simulated Battle Center best-point run completed successfully.", "battle_center")
+                        else:
+                            script_path = resolve_service_script("battle_center")
+                            cmd = [
+                                sys.executable,
+                                script_path,
+                                "--matches", str(bc_matches),
+                                "--hunt-minutes", str(bc_hunt),
+                                "--account", account,
+                                "--password", password,
+                                "--server-id", str(server_id),
+                            ]
+                            sub_env = os.environ.copy()
+                            sub_env["PYTHONIOENCODING"] = "utf-8"
+                            sub_env["PYTHONUTF8"] = "1"
+                            sub_env["PYTHONUNBUFFERED"] = "1"
+
+                            log_scheduler(f"[*] Spawning service: {' '.join(cmd)}", "battle_center")
+                            proc = subprocess.Popen(cmd, env=sub_env)
+                            proc.wait()
+                            log_scheduler(f"[+] Battle Center service exited with code: {proc.returncode}", "battle_center")
+
+                        s_state["last_run"] = format_ist_timestamp()
+                        nxt = compute_next_run(trigger_time)
+                        s_state["next_run"] = format_ist_timestamp(nxt)
+                        save_scheduler_state("battle_center", s_state)
+                        log_scheduler(f"[+] Battle Center run recorded. Next scheduled trigger: {s_state['next_run']}", "battle_center")
+                        time.sleep(60)
+                        break
+
             time.sleep(5)
 
     except (KeyboardInterrupt, SystemExit):
@@ -776,7 +881,7 @@ def run_scheduler_daemon(
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-Service Daily Automation Scheduler")
-    parser.add_argument("--service", default="all", choices=["all", "league", "elite", "mail", "gym"], help="Service to schedule: league, elite, mail, gym, or all")
+    parser.add_argument("--service", default="all", choices=["all", "league", "elite", "mail", "gym", "battle_center"], help="Service to schedule: league, elite, mail, gym, battle_center, or all")
     parser.add_argument("--from-time", dest="from_time", default=None, help="League Morning From time (HH:MM IST, e.g. 09:30)")
     parser.add_argument("--to-time", dest="to_time", default=None, help="League Morning To/Cutoff time (HH:MM IST, e.g. 10:30)")
     parser.add_argument("--afternoon-from", dest="afternoon_from", default=None, help="League Afternoon From time (HH:MM IST, e.g. 16:30)")
@@ -787,6 +892,9 @@ def main():
     parser.add_argument("--mail-time", dest="mail_time", default=None, help="Mail Claim daily trigger time (HH:MM IST, e.g. 21:45)")
     parser.add_argument("--gym-from", "--gym-time", dest="gym_from", default=None, help="Gym Battle daily start time (HH:MM IST, e.g. 19:00)")
     parser.add_argument("--gym-to", dest="gym_to", default=None, help="Gym Battle daily cutoff time (HH:MM IST, e.g. 19:30)")
+    parser.add_argument("--bc-time", dest="bc_time", default=None, help="Battle Center daily trigger time (HH:MM IST, e.g. 21:50)")
+    parser.add_argument("--bc-matches", dest="bc_matches", type=int, default=None, help="Battle Center target matches (1-3, default: 3)")
+    parser.add_argument("--bc-hunt-minutes", dest="bc_hunt_minutes", type=int, default=None, help="Battle Center hunt window per match in minutes (default: 6)")
     parser.add_argument("--account", default="tx263424183", help="Account name")
     parser.add_argument("--password", default="380746", help="Account password")
     parser.add_argument("--server-id", default=182, type=int, help="Server ID")
@@ -808,6 +916,9 @@ def main():
         override_mail_time=args.mail_time,
         override_gym_from=args.gym_from,
         override_gym_to=args.gym_to,
+        override_bc_time=args.bc_time,
+        override_bc_matches=args.bc_matches,
+        override_bc_hunt_minutes=args.bc_hunt_minutes,
         dry_run=args.dry_run
     )
 
