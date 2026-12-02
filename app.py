@@ -6,7 +6,8 @@ Provides stateless control with persistent background execution for:
   2. Elite Battle (Elite Four Auto-Battler - Daily 9:32 PM)
   3. Pokemon League (Matchmaking & Dual-Socket Battle - Daily 9:30 AM – 10:30 AM)
   4. Gym Battle (Dual-Socket Bot - Indefinite Daily 7:00 PM – 7:30 PM except Monday)
-  5. Multi-Service Daily Automation Scheduler
+  5. Battle Center (Best-Point Dynamic Hunt - Daily 9:50 PM, 3 Matches)
+  6. Multi-Service Daily Automation Scheduler
 """
 
 import datetime
@@ -167,6 +168,29 @@ SERVICE_CONFIGS = {
         "process_pattern": "scheduler_service",
         "service_arg": "gym",
     },
+    "battle_center": {
+        "title": "Battle_Center",
+        "name": "Battle Center",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "battle_center_service.py"),
+            os.path.join(PROJECT_ROOT, "battle_center_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "battle_center_state.json"),
+        "log_file": os.path.join(DATA_DIR, "battle_center_activity.log"),
+        "process_pattern": "battle_center_service",
+    },
+    "scheduler_battle_center": {
+        "title": "BattleCenter_Scheduler",
+        "name": "Battle Center Best-Point Scheduler",
+        "script_candidates": [
+            os.path.join(PROJECT_ROOT, "scripts", "scheduler_service.py"),
+            os.path.join(PROJECT_ROOT, "scheduler_service.py"),
+        ],
+        "state_file": os.path.join(DATA_DIR, "scheduler_battle_center_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_battle_center.log"),
+        "process_pattern": "scheduler_service",
+        "service_arg": "battle_center",
+    },
     "scheduler": {
         "title": "Daily_Scheduler",
         "name": "Daily Schedulers",
@@ -185,6 +209,8 @@ LAYER_OPTIONS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 ELITE_BATTLE_OPTIONS = [1, 2, 3, 4]
 LEAGUE_MATCH_OPTIONS = [5, 10, 15, 20]
 GYM_MATCH_OPTIONS = [5, 10, 15, 20]
+BATTLE_CENTER_MATCH_OPTIONS = [1, 2, 3]
+BATTLE_CENTER_HUNT_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10]
 
 st.set_page_config(
     page_title="REA Bot Services",
@@ -323,6 +349,35 @@ def load_service_state(service_key: str) -> dict:
             "last_run": None,
             "message": "Gym Battle scheduler is idle (sleep)."
         })
+    elif service_key == "battle_center":
+        default_state.update({
+            "service_name": "battle_center",
+            "target_matches": 3,
+            "completed_matches": 0,
+            "hunt_minutes": 6,
+            "phase": "idle",
+            "current_match": 0,
+            "current_max_points": 0,
+            "refresh_count": 0,
+            "hunt_remaining_sec": 0,
+            "cooldown_remaining_sec": 0,
+            "last_opponents": [],
+            "matches_log": [],
+            "last_run": None,
+            "message": "Battle Center service is idle (sleep)."
+        })
+    elif service_key == "scheduler_battle_center":
+        next_dt = compute_next_run("21:50")
+        default_state.update({
+            "service": "battle_center",
+            "name": "Battle Center Best-Point Scheduler",
+            "trigger_time": "21:50",
+            "target_matches": 3,
+            "hunt_minutes": 6,
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Battle Center scheduler is idle (sleep)."
+        })
     elif service_key == "scheduler":
         default_state.update({"schedules": {}})
     return default_state
@@ -415,6 +470,18 @@ def start_scheduler_process(scheduler_key: str) -> dict:
         t_val = state.get("trigger_time", "21:45")
         cmd = [sys.executable, script_path, "--service", "mail", "--mail-time", str(t_val)]
         msg = f"Mail Auto-Claimer running: Daily {t_val} IST."
+    elif scheduler_key == "scheduler_battle_center":
+        t_val = state.get("trigger_time", "21:50")
+        m_val = state.get("target_matches", 3)
+        h_val = state.get("hunt_minutes", 6)
+        cmd = [
+            sys.executable, script_path,
+            "--service", "battle_center",
+            "--bc-time", str(t_val),
+            "--bc-matches", str(m_val),
+            "--bc-hunt-minutes", str(h_val),
+        ]
+        msg = f"Battle Center scheduler running: Daily {t_val} IST ({m_val} matches, {h_val}-min hunt)."
     else:
         f_val = state.get("from_time") or state.get("trigger_time", "19:00")
         t_val = state.get("to_time", "19:30")
@@ -462,7 +529,7 @@ def ensure_default_schedulers_active():
     """
     if os.environ.get("REA_SKIP_AUTOSTART") == "1":
         return
-    for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+    for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
         st_data = load_service_state(skey)
         if st_data.get("status") != "running" and not st_data.get("user_stopped", False):
             try:
@@ -550,26 +617,36 @@ trail_state = load_service_state("trail")
 elite_state = load_service_state("elite")
 league_state = load_service_state("league")
 gym_state = load_service_state("gym")
+bc_state = load_service_state("battle_center")
 sched_league_state = load_service_state("scheduler_league")
 sched_elite_state = load_service_state("scheduler_elite")
 sched_mail_state = load_service_state("scheduler_mail")
 sched_gym_state = load_service_state("scheduler_gym")
+sched_bc_state = load_service_state("scheduler_battle_center")
 
 trail_running = (trail_state.get("status") == "running")
 elite_running = (elite_state.get("status") == "running")
 league_running = (league_state.get("status") == "running")
 gym_running = (gym_state.get("status") == "running")
+bc_running = (bc_state.get("status") == "running")
 sched_league_running = (sched_league_state.get("status") == "running")
 sched_elite_running = (sched_elite_state.get("status") == "running")
 sched_mail_running = (sched_mail_state.get("status") == "running")
 sched_gym_running = (sched_gym_state.get("status") == "running")
-scheduler_running = sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running
+sched_bc_running = (sched_bc_state.get("status") == "running")
+scheduler_running = (
+    sched_league_running
+    or sched_elite_running
+    or sched_mail_running
+    or sched_gym_running
+    or sched_bc_running
+)
 
 st.sidebar.title("⚡ Game Bot Services")
 selected_service_name = st.sidebar.radio(
     "Choose Service:",
-    ["Legendary Trail", "Elite Battle", "Pokemon League", "Gym Battle", "Daily Schedulers"],
-    index=4
+    ["Legendary Trail", "Elite Battle", "Pokemon League", "Gym Battle", "Battle Center", "Daily Schedulers"],
+    index=5
 )
 
 st.sidebar.markdown("---")
@@ -578,12 +655,14 @@ st.sidebar.markdown(f"**Legendary Trail:** {'🟢 running' if trail_running else
 st.sidebar.markdown(f"**Elite Battle:** {'🟢 running' if elite_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Pokemon League:** {'🟢 running' if league_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**Gym Battle:** {'🟢 running' if gym_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**Battle Center:** {'🟢 running' if bc_running else '⚪ sleep'}")
 st.sidebar.markdown("---")
 st.sidebar.markdown("### Daily Schedulers")
 st.sidebar.markdown(f"**🏆 League Auto-Pilot:** {'🟢 running' if sched_league_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🛡️ Elite Scheduler:** {'🟢 running' if sched_elite_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**📬 Mail Auto-Claim:** {'🟢 running' if sched_mail_running else '⚪ sleep'}")
 st.sidebar.markdown(f"**🥊 Gym Scheduler:** {'🟢 running' if sched_gym_running else '⚪ sleep'}")
+st.sidebar.markdown(f"**🏟️ Battle Center:** {'🟢 running' if sched_bc_running else '⚪ sleep'}")
 
 now_ist = get_now_ist()
 st.sidebar.markdown("---")
@@ -598,6 +677,8 @@ elif selected_service_name == "Pokemon League":
     current_service_key = "league"
 elif selected_service_name == "Gym Battle":
     current_service_key = "gym"
+elif selected_service_name == "Battle Center":
+    current_service_key = "battle_center"
 else:
     current_service_key = "scheduler"
 
@@ -1241,7 +1322,200 @@ elif current_service_key == "gym":
 
 
 # ==========================================
-# SERVICE UI: 5. DAILY SCHEDULERS
+# SERVICE UI: 5. BATTLE CENTER
+# ==========================================
+elif current_service_key == "battle_center":
+    st.title("Battle_Center")
+
+    bc_phase = current_state.get("phase", "idle")
+    bc_completed = current_state.get("completed_matches", 0)
+    bc_target = current_state.get("target_matches", 3)
+    bc_cur_match = current_state.get("current_match", 0)
+    bc_max_pts = current_state.get("current_max_points", 0)
+    bc_refreshes = current_state.get("refresh_count", 0)
+    bc_hunt_rem = current_state.get("hunt_remaining_sec", 0)
+
+    if is_running:
+        st.markdown(
+            f"""
+            <div style="background-color:#0e2a18; border:2px solid #28a745; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#28a745; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#28a745; border-radius:50%; margin-right:10px;"></span>
+                    Status: running (Match {bc_cur_match}/{bc_target} | Phase: {bc_phase} | Max Seen: +{bc_max_pts} pts)
+                </h3>
+                <p style="color:#a5d6a7; margin:5px 0 0 22px; font-size:14px;">
+                    PID: {current_state.get('pid')} | Refreshes: {bc_refreshes} | Hunt Remaining: {bc_hunt_rem}s | Completed: {bc_completed}/{bc_target}
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            """
+            <div style="background-color:#1c2024; border:1px solid #495057; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#ced4da; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#6c757d; border-radius:50%; margin-right:10px;"></span>
+                    Status: sleep
+                </h3>
+                <p style="color:#adb5bd; margin:5px 0 0 22px; font-size:14px;">Battle Center Best-Point service is idle and ready.</p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    if current_state.get("device_login_alert"):
+        st.error(
+            "🚨 **DEVICE LOGIN DETECTED**: You logged into the game from your mobile device! "
+            "Battle Center was automatically stopped and put into **sleep** mode to avoid session conflict."
+        )
+
+    cur_bc_time = sched_bc_state.get("trigger_time", "21:50")
+    cur_bc_matches = sched_bc_state.get("target_matches", 3)
+    cur_bc_hunt = sched_bc_state.get("hunt_minutes", 6)
+    next_bc_dt = compute_next_run(cur_bc_time)
+    bc_countdown = format_countdown(next_bc_dt)
+    bc_sched_icon = "🟢 Active" if sched_bc_running else "⚪ Idle"
+
+    st.markdown(
+        f"""
+        <div style="background-color:#161d2b; border:1px solid #a855f7; border-radius:8px; padding:14px; margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                    <h4 style="color:#c084fc; margin:0 0 4px 0;">⏰ Daily Battle Center Best-Point Auto-Scheduler</h4>
+                    <p style="color:#e9d5ff; margin:0; font-size:14px;">
+                        Fires daily at <b>{cur_bc_time} IST</b> ({cur_bc_matches} best-point matches | {cur_bc_hunt}-min max-point hunt &amp; 5-min cooldown per match).
+                    </p>
+                    <p style="color:#d8b4fe; margin:4px 0 0 0; font-size:13px;">
+                        Battle Center Scheduler: <b>{bc_sched_icon}</b> | Next Trigger: <b>{next_bc_dt.strftime('%b %d, %I:%M %p')} IST</b> (in {bc_countdown})
+                    </p>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    col_bm1, col_bm2, col_bm3 = st.columns(3)
+    with col_bm1:
+        st.metric("Completed Matches", f"{bc_completed} / {bc_target}")
+    with col_bm2:
+        st.metric("Current Max Seen", f"+{bc_max_pts} pts" if bc_max_pts else "—")
+    with col_bm3:
+        st.metric("Refreshes Done", f"{bc_refreshes}")
+
+    last_opps = current_state.get("last_opponents", [])
+    if last_opps:
+        with st.expander("🔎 Latest Refreshed Rivals (Cmd 1602)", expanded=is_running):
+            for opp in last_opps:
+                st.markdown(
+                    f"- **Slot [{opp.get('slot')}]** `{opp.get('name')}` — Lv.{opp.get('level')} | "
+                    f"Power `{opp.get('power', 0):,}` | **+{opp.get('points')} Points**"
+                )
+
+    matches_log = current_state.get("matches_log", [])
+    if matches_log:
+        with st.expander("🏆 Completed Matches Log (Last Run)", expanded=True):
+            for entry in matches_log:
+                st.markdown(
+                    f"- **Match #{entry.get('match')}**: vs `{entry.get('name')}` (Slot {entry.get('slot')}, "
+                    f"Lv.{entry.get('level')}, Power `{entry.get('power', 0):,}`) -> **+{entry.get('points')} pts** "
+                    f"(Max hunted: +{entry.get('max_seen')} pts, {entry.get('refreshes')} refreshes) at `{entry.get('time')}`"
+                )
+
+    st.markdown("#### Manual Run Settings")
+    col_bc1, col_bc2 = st.columns(2)
+    with col_bc1:
+        cur_m_sel = current_state.get("target_matches", 3)
+        m_idx = BATTLE_CENTER_MATCH_OPTIONS.index(cur_m_sel) if cur_m_sel in BATTLE_CENTER_MATCH_OPTIONS else 2
+        bc_matches_sel = st.selectbox(
+            "Target Matches:",
+            options=BATTLE_CENTER_MATCH_OPTIONS,
+            index=m_idx,
+            disabled=is_running,
+            key="manual_bc_matches"
+        )
+    with col_bc2:
+        cur_h_sel = int(current_state.get("hunt_minutes", 6))
+        h_idx = BATTLE_CENTER_HUNT_OPTIONS.index(cur_h_sel) if cur_h_sel in BATTLE_CENTER_HUNT_OPTIONS else 5
+        bc_hunt_sel = st.selectbox(
+            "Max-Point Hunt Window (Minutes):",
+            options=BATTLE_CENTER_HUNT_OPTIONS,
+            index=h_idx,
+            disabled=is_running,
+            key="manual_bc_hunt",
+            help="Scouts highest +points for this duration (covers 5-min Challenge CD), then snipes >= max seen."
+        )
+
+    st.markdown("---")
+    col_bbtn1, col_bbtn2 = st.columns([2, 1])
+
+    with col_bbtn1:
+        if st.button("Start Battle Center Run", type="primary", use_container_width=True, disabled=is_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+
+            log_file = SERVICE_CONFIGS["battle_center"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+
+            creation_flags = 0
+            if sys.platform == "win32":
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+
+            script_path = resolve_script_path("battle_center")
+            cmd = [
+                sys.executable,
+                script_path,
+                "--matches", str(bc_matches_sel),
+                "--hunt-minutes", str(bc_hunt_sel),
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_handle,
+                stderr=log_handle,
+                stdin=subprocess.DEVNULL,
+                creationflags=creation_flags,
+                env=sub_env
+            )
+            log_handle.close()
+
+            current_state["status"] = "running"
+            current_state["pid"] = proc.pid
+            current_state["target_matches"] = bc_matches_sel
+            current_state["completed_matches"] = 0
+            current_state["hunt_minutes"] = bc_hunt_sel
+            current_state["phase"] = "starting"
+            current_state["current_match"] = 1
+            current_state["current_max_points"] = 0
+            current_state["refresh_count"] = 0
+            current_state["matches_log"] = []
+            current_state["start_time"] = format_ist_timestamp()
+            current_state["device_login_alert"] = False
+            current_state["message"] = f"Started Battle Center Best-Point run ({bc_matches_sel} matches, {bc_hunt_sel}-min hunt)..."
+            save_service_state("battle_center", current_state)
+            st.rerun()
+
+    with col_bbtn2:
+        if st.button("Stop Battle Center", type="secondary", use_container_width=True, disabled=not is_running):
+            if is_running and current_state.get("pid"):
+                stop_service_process(current_state["pid"])
+                current_state["status"] = "sleep"
+                current_state["phase"] = "idle"
+                current_state["pid"] = None
+                current_state["message"] = "Battle Center stopped manually by user."
+                save_service_state("battle_center", current_state)
+                st.rerun()
+
+    st.markdown("---")
+    st.markdown("#### Live Activity Logs")
+    st.code(read_service_logs("battle_center", max_lines=35), language="text")
+
+
+# ==========================================
+# SERVICE UI: 6. DAILY SCHEDULERS
 # ==========================================
 else:
     st.title("Daily_Schedulers")
@@ -1250,10 +1524,12 @@ else:
     sched_elite_state = load_service_state("scheduler_elite")
     sched_mail_state = load_service_state("scheduler_mail")
     sched_gym_state = load_service_state("scheduler_gym")
+    sched_bc_state = load_service_state("scheduler_battle_center")
     sched_league_running = (sched_league_state.get("status") == "running")
     sched_elite_running = (sched_elite_state.get("status") == "running")
     sched_mail_running = (sched_mail_state.get("status") == "running")
     sched_gym_running = (sched_gym_state.get("status") == "running")
+    sched_bc_running = (sched_bc_state.get("status") == "running")
 
     # Load daily league task data
     league_task = load_league_task()
@@ -1771,19 +2047,177 @@ else:
     st.markdown("---")
 
     # -------------------------------------------------------------
-    # SECTION 5: MASTER CONTROLS
+    # SECTION 5: BATTLE CENTER BEST-POINT DAILY SCHEDULER
+    # -------------------------------------------------------------
+    st.markdown("## 🏟️ Battle Center Best-Point Scheduler (Daily 9:50 PM IST)")
+
+    cur_bc_t = sched_bc_state.get("trigger_time", "21:50")
+    cur_bc_m = sched_bc_state.get("target_matches", 3)
+    cur_bc_h = int(sched_bc_state.get("hunt_minutes", 6))
+    next_bc_dt = compute_next_run(cur_bc_t)
+    countdown_bc = format_countdown(next_bc_dt)
+
+    if sched_bc_running:
+        st.markdown(
+            f"""
+            <div style="background-color:#0e2a18; border:2px solid #28a745; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#28a745; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#28a745; border-radius:50%; margin-right:10px;"></span>
+                    Status: running (Battle Center Scheduler Active)
+                </h3>
+                <p style="color:#a5d6a7; margin:5px 0 0 22px; font-size:14px;">
+                    PID: {sched_bc_state.get('pid')} | Daily Trigger: {cur_bc_t} IST | Matches: {cur_bc_m} | Hunt Window: {cur_bc_h} min
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            f"""
+            <div style="background-color:#1c2024; border:1px solid #495057; border-radius:8px; padding:12px; margin-bottom:15px;">
+                <h3 style="color:#ced4da; margin:0; display:flex; align-items:center;">
+                    <span style="display:inline-block; width:12px; height:12px; background-color:#6c757d; border-radius:50%; margin-right:10px;"></span>
+                    Status: sleep (Battle Center Scheduler Idle)
+                </h3>
+                <p style="color:#adb5bd; margin:5px 0 0 22px; font-size:14px;">
+                    Plays {cur_bc_m} best-point Battle Center matches daily at <b>{cur_bc_t} IST</b> ({cur_bc_h}-min hunt + 5-min CD).
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    st.markdown("#### Schedule Settings (Daily Trigger Time, Matches & Hunt Window)")
+    col_bct, col_bcm, col_bch, col_bcsave = st.columns([1.2, 1.0, 1.0, 1.3])
+
+    with col_bct:
+        bctime_input = st.text_input(
+            "Trigger Time (IST):",
+            value=cur_bc_t,
+            key="bctime_input",
+            help="Daily start time in 24-hr format (default: 21:50 for 9:50 PM IST)"
+        )
+    with col_bcm:
+        bcm_idx = BATTLE_CENTER_MATCH_OPTIONS.index(cur_bc_m) if cur_bc_m in BATTLE_CENTER_MATCH_OPTIONS else 2
+        bcmatches_choice = st.selectbox(
+            "Matches:",
+            options=BATTLE_CENTER_MATCH_OPTIONS,
+            index=bcm_idx,
+            key="bcmatches_choice"
+        )
+    with col_bch:
+        bch_idx = BATTLE_CENTER_HUNT_OPTIONS.index(cur_bc_h) if cur_bc_h in BATTLE_CENTER_HUNT_OPTIONS else 5
+        bchunt_choice = st.selectbox(
+            "Hunt (Min):",
+            options=BATTLE_CENTER_HUNT_OPTIONS,
+            index=bch_idx,
+            key="bchunt_choice"
+        )
+    with col_bcsave:
+        st.write("")
+        st.write("")
+        if st.button("💾 Save BC Schedule", use_container_width=True):
+            clean_bctime = bctime_input.strip()
+            if is_valid_hhmm(clean_bctime):
+                hh, mm = clean_bctime.split(":")
+                clean_bctime = f"{int(hh):02d}:{int(mm):02d}"
+                nxt = compute_next_run(clean_bctime)
+                sched_bc_state["trigger_time"] = clean_bctime
+                sched_bc_state["target_matches"] = bcmatches_choice
+                sched_bc_state["hunt_minutes"] = bchunt_choice
+                sched_bc_state["next_run"] = format_ist_timestamp(nxt)
+                sched_bc_state["message"] = (
+                    f"Settings saved: Daily {clean_bctime} IST ({bcmatches_choice} matches, {bchunt_choice}-min hunt)."
+                )
+                save_service_state("scheduler_battle_center", sched_bc_state)
+                st.success(
+                    f"Battle Center schedule saved! Daily at {clean_bctime} IST (Next run: {sched_bc_state['next_run']})"
+                )
+                st.rerun()
+            else:
+                st.error("Please provide a valid time in 24-hour HH:MM format (e.g. 21:50).")
+
+    st.caption(
+        f"📅 **Next Scheduled Run:** {next_bc_dt.strftime('%b %d, %Y at %I:%M %p')} IST (in {countdown_bc}) | "
+        f"**Last Run:** {sched_bc_state.get('last_run') or 'None recorded yet'}"
+    )
+
+    col_bcbtn1, col_bcbtn2, col_bcbtn3 = st.columns([1.5, 1.5, 2])
+    with col_bcbtn1:
+        if st.button("▶️ Start BC Scheduler", type="primary", use_container_width=True, disabled=sched_bc_running):
+            start_scheduler_process("scheduler_battle_center")
+            st.rerun()
+    with col_bcbtn2:
+        if st.button("⏹️ Stop BC Scheduler", type="secondary", use_container_width=True, disabled=not sched_bc_running):
+            stop_scheduler_process("scheduler_battle_center")
+            st.rerun()
+    with col_bcbtn3:
+        if st.button("⚡ Run Battle Center Now", use_container_width=True, disabled=bc_running):
+            ensure_data_dir()
+            sub_env = os.environ.copy()
+            sub_env["PYTHONIOENCODING"] = "utf-8"
+            sub_env["PYTHONUTF8"] = "1"
+            sub_env["PYTHONUNBUFFERED"] = "1"
+            log_file = SERVICE_CONFIGS["battle_center"]["log_file"]
+            log_handle = open(log_file, "a", encoding="utf-8", errors="replace")
+            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            script_path = resolve_script_path("battle_center")
+            cmd = [
+                sys.executable,
+                script_path,
+                "--matches", str(cur_bc_m),
+                "--hunt-minutes", str(cur_bc_h),
+            ]
+            proc = subprocess.Popen(cmd, stdout=log_handle, stderr=log_handle, stdin=subprocess.DEVNULL, creationflags=creation_flags, env=sub_env)
+            log_handle.close()
+            bc_state["status"] = "running"
+            bc_state["pid"] = proc.pid
+            bc_state["target_matches"] = cur_bc_m
+            bc_state["completed_matches"] = 0
+            bc_state["hunt_minutes"] = cur_bc_h
+            bc_state["phase"] = "starting"
+            bc_state["current_match"] = 1
+            bc_state["matches_log"] = []
+            bc_state["start_time"] = format_ist_timestamp()
+            save_service_state("battle_center", bc_state)
+            st.success(f"Manual Battle Center Best-Point run started ({cur_bc_m} matches, {cur_bc_h}-min hunt)!")
+            time.sleep(1)
+            st.rerun()
+
+    with st.expander("📄 Battle Center Scheduler Logs", expanded=False):
+        st.code(read_service_logs("scheduler_battle_center", max_lines=35), language="text")
+
+    st.markdown("---")
+
+    # -------------------------------------------------------------
+    # SECTION 6: MASTER CONTROLS
     # -------------------------------------------------------------
     st.markdown("#### Quick Master Controls")
     col_m1, col_m2 = st.columns(2)
     with col_m1:
-        if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=(sched_league_running and sched_elite_running and sched_mail_running and sched_gym_running)):
-            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+        all_sched_running = (
+            sched_league_running
+            and sched_elite_running
+            and sched_mail_running
+            and sched_gym_running
+            and sched_bc_running
+        )
+        if st.button("🚀 Start All Schedulers", use_container_width=True, disabled=all_sched_running):
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
                 start_scheduler_process(skey)
             st.rerun()
 
     with col_m2:
-        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not sched_league_running and not sched_elite_running and not sched_mail_running and not sched_gym_running)):
-            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym"):
+        any_sched_running = (
+            sched_league_running
+            or sched_elite_running
+            or sched_mail_running
+            or sched_gym_running
+            or sched_bc_running
+        )
+        if st.button("🛑 Stop All Schedulers", use_container_width=True, disabled=(not any_sched_running)):
+            for skey in ("scheduler_league", "scheduler_elite", "scheduler_mail", "scheduler_gym", "scheduler_battle_center"):
                 stop_scheduler_process(skey, reason="stopped manually via Stop All.")
             st.rerun()
 
@@ -1791,6 +2225,6 @@ else:
 # ==========================================
 # AUTO-REFRESH LOOP
 # ==========================================
-if is_running or sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running:
+if is_running or sched_league_running or sched_elite_running or sched_mail_running or sched_gym_running or sched_bc_running:
     time.sleep(2)
     st.rerun()
