@@ -91,6 +91,10 @@ SERVICE_FILES = {
         "state_file": os.path.join(DATA_DIR, "scheduler_battle_center_state.json"),
         "log_file": os.path.join(DATA_DIR, "scheduler_battle_center.log"),
     },
+    "victory_road": {
+        "state_file": os.path.join(DATA_DIR, "scheduler_victory_road_state.json"),
+        "log_file": os.path.join(DATA_DIR, "scheduler_victory_road.log"),
+    },
 }
 
 
@@ -301,6 +305,20 @@ def get_default_service_state(service_key: str) -> dict:
             "last_run": None,
             "message": "Battle Center scheduler is idle (sleep)."
         }
+    elif service_key == "victory_road":
+        next_dt = compute_next_run("22:00")
+        return {
+            "service": "victory_road",
+            "name": "Victory Road Daily Scheduler",
+            "status": "sleep",
+            "pid": None,
+            "start_time": None,
+            "updated_time": None,
+            "trigger_time": "22:00",
+            "next_run": format_ist_timestamp(next_dt),
+            "last_run": None,
+            "message": "Victory Road scheduler is idle (sleep)."
+        }
     return {}
 
 
@@ -349,6 +367,7 @@ def save_scheduler_state(service_key: str, state: dict):
         mail_st = load_scheduler_state("mail") if service_key != "mail" else state
         gym_st = load_scheduler_state("gym") if service_key != "gym" else state
         bc_st = load_scheduler_state("battle_center") if service_key != "battle_center" else state
+        vr_st = load_scheduler_state("victory_road") if service_key != "victory_road" else state
         summary = {
             "updated_time": format_ist_timestamp(),
             "league": league_st,
@@ -356,6 +375,7 @@ def save_scheduler_state(service_key: str, state: dict):
             "mail": mail_st,
             "gym": gym_st,
             "battle_center": bc_st,
+            "victory_road": vr_st,
         }
         temp_global = GLOBAL_STATE_FILE + ".tmp"
         with open(temp_global, "w", encoding="utf-8") as f:
@@ -391,6 +411,11 @@ def resolve_service_script(service_name: str) -> str:
             os.path.join(PROJECT_ROOT, "scripts", "battle_center_service.py"),
             os.path.join(PROJECT_ROOT, "battle_center_service.py"),
         ]
+    elif service_name == "victory_road":
+        candidates = [
+            os.path.join(PROJECT_ROOT, "scripts", "victory_road_service.py"),
+            os.path.join(PROJECT_ROOT, "victory_road_service.py"),
+        ]
     else:
         candidates = [
             os.path.join(PROJECT_ROOT, "scripts", "legendary_trail_service.py"),
@@ -420,6 +445,7 @@ def run_scheduler_daemon(
     override_bc_time: str | None = None,
     override_bc_matches: int | None = None,
     override_bc_hunt_minutes: int | None = None,
+    override_vr_time: str | None = None,
     dry_run: bool = False
 ):
     my_pid = os.getpid()
@@ -427,7 +453,7 @@ def run_scheduler_daemon(
     log_scheduler(f"⏰ DAILY AUTOMATION SCHEDULER DAEMON STARTED (PID: {my_pid})", target_service)
     log_scheduler(f"   Target Service: {target_service.upper()} | Timezone: IST (UTC+05:30)", target_service)
 
-    active_keys = ["league", "elite", "mail", "gym", "battle_center"] if target_service == "all" else [target_service]
+    active_keys = ["league", "elite", "mail", "gym", "battle_center", "victory_road"] if target_service == "all" else [target_service]
 
     # Initialize states and apply CLI overrides
     for s_key in active_keys:
@@ -559,6 +585,23 @@ def run_scheduler_daemon(
             log_scheduler(
                 f"[+] [Battle Center Scheduler] Trigger: {bc_time} IST | Matches: {bc_matches} | "
                 f"Hunt: {bc_hunt} min | Next trigger: {s_state['next_run']}", "battle_center"
+            )
+
+        elif s_key == "victory_road":
+            if override_vr_time:
+                s_state["trigger_time"] = override_vr_time
+            vr_time = s_state.get("trigger_time", "22:00")
+            nxt = compute_next_run(vr_time)
+            s_state["trigger_time"] = vr_time
+            s_state["next_run"] = format_ist_timestamp(nxt)
+            s_state["status"] = "running"
+            s_state["pid"] = my_pid
+            s_state["start_time"] = format_ist_timestamp()
+            s_state["message"] = f"Victory Road scheduler active (Daily {vr_time} IST)."
+            save_scheduler_state("victory_road", s_state)
+            log_scheduler(
+                f"[+] [Victory Road Scheduler] Trigger: {vr_time} IST | Next trigger: {s_state['next_run']}",
+                "victory_road"
             )
 
     log_scheduler("=" * 65, target_service)
@@ -863,6 +906,47 @@ def run_scheduler_daemon(
                         time.sleep(60)
                         break
 
+                elif s_key == "victory_road":
+                    trigger_time = s_state.get("trigger_time", "22:00")
+                    last_run = s_state.get("last_run")
+
+                    if now_hhmm == trigger_time and not already_ran_today(last_run):
+                        log_scheduler("=" * 65, "victory_road")
+                        log_scheduler(
+                            f"🔔 VICTORY ROAD SCHEDULER TRIGGERED ({trigger_time} IST)!",
+                            "victory_road"
+                        )
+                        log_scheduler("=" * 65, "victory_road")
+
+                        if dry_run:
+                            log_scheduler("[DRY-RUN] Simulated Victory Road run completed successfully.", "victory_road")
+                        else:
+                            script_path = resolve_service_script("victory_road")
+                            cmd = [
+                                sys.executable,
+                                script_path,
+                                "--account", account,
+                                "--password", password,
+                                "--server-id", str(server_id),
+                            ]
+                            sub_env = os.environ.copy()
+                            sub_env["PYTHONIOENCODING"] = "utf-8"
+                            sub_env["PYTHONUTF8"] = "1"
+                            sub_env["PYTHONUNBUFFERED"] = "1"
+
+                            log_scheduler(f"[*] Spawning service: {' '.join(cmd)}", "victory_road")
+                            proc = subprocess.Popen(cmd, env=sub_env)
+                            proc.wait()
+                            log_scheduler(f"[+] Victory Road service exited with code: {proc.returncode}", "victory_road")
+
+                        s_state["last_run"] = format_ist_timestamp()
+                        nxt = compute_next_run(trigger_time)
+                        s_state["next_run"] = format_ist_timestamp(nxt)
+                        save_scheduler_state("victory_road", s_state)
+                        log_scheduler(f"[+] Victory Road run recorded. Next scheduled trigger: {s_state['next_run']}", "victory_road")
+                        time.sleep(60)
+                        break
+
             time.sleep(5)
 
     except (KeyboardInterrupt, SystemExit):
@@ -881,7 +965,7 @@ def run_scheduler_daemon(
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-Service Daily Automation Scheduler")
-    parser.add_argument("--service", default="all", choices=["all", "league", "elite", "mail", "gym", "battle_center"], help="Service to schedule: league, elite, mail, gym, battle_center, or all")
+    parser.add_argument("--service", default="all", choices=["all", "league", "elite", "mail", "gym", "battle_center", "victory_road"], help="Service to schedule: league, elite, mail, gym, battle_center, victory_road, or all")
     parser.add_argument("--from-time", dest="from_time", default=None, help="League Morning From time (HH:MM IST, e.g. 09:30)")
     parser.add_argument("--to-time", dest="to_time", default=None, help="League Morning To/Cutoff time (HH:MM IST, e.g. 10:30)")
     parser.add_argument("--afternoon-from", dest="afternoon_from", default=None, help="League Afternoon From time (HH:MM IST, e.g. 16:30)")
@@ -895,6 +979,7 @@ def main():
     parser.add_argument("--bc-time", dest="bc_time", default=None, help="Battle Center daily trigger time (HH:MM IST, e.g. 21:50)")
     parser.add_argument("--bc-matches", dest="bc_matches", type=int, default=None, help="Battle Center target matches (1-3, default: 3)")
     parser.add_argument("--bc-hunt-minutes", dest="bc_hunt_minutes", type=int, default=None, help="Battle Center hunt window per match in minutes (default: 6)")
+    parser.add_argument("--vr-time", dest="vr_time", default=None, help="Victory Road daily trigger time (HH:MM IST, e.g. 22:00)")
     parser.add_argument("--account", default="tx263424183", help="Account name")
     parser.add_argument("--password", default="380746", help="Account password")
     parser.add_argument("--server-id", default=182, type=int, help="Server ID")
@@ -919,6 +1004,7 @@ def main():
         override_bc_time=args.bc_time,
         override_bc_matches=args.bc_matches,
         override_bc_hunt_minutes=args.bc_hunt_minutes,
+        override_vr_time=args.vr_time,
         dry_run=args.dry_run
     )
 
