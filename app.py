@@ -2310,7 +2310,7 @@ else:
 
     cur_vr_t = sched_vr_state.get("trigger_time", "22:00")
     next_vr_dt = compute_next_run(cur_vr_t)
-    countdown_vr = format_countdown(next_vr_dt - now_ist)
+    countdown_vr = format_countdown(next_vr_dt)
 
     vr_status_badge = "🟢 RUNNING" if sched_vr_running else "⚪ SLEEP"
     st.markdown(f"**Status:** {vr_status_badge} | **Daily Time:** `{cur_vr_t} IST` | **PID:** `{sched_vr_state.get('pid') or 'None'}`")
