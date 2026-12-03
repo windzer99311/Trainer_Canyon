@@ -9,10 +9,13 @@ Maintains the daily 10-match completion goal:
   - Tracks completed, remaining, window details, and historical daily logs.
 """
 
+import base64
 import datetime
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 import zoneinfo
 
 # Ensure workspace and scripts are in sys.path
@@ -28,6 +31,11 @@ for p in [SCRIPT_DIR, PROJECT_ROOT]:
 
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 TASK_FILE = os.path.join(DATA_DIR, "pokemon_league_task.json")
+
+DEFAULT_GITHUB_REPO = "windzer99311/Trainer_Canyon"
+DEFAULT_GITHUB_BRANCH = "main"
+DEFAULT_GITHUB_TASK_PATH = "data/pokemon_league_task.json"
+_LAST_GITHUB_SHA: str | None = None
 
 
 def get_local_tz():
@@ -50,6 +58,105 @@ def format_ist_timestamp(dt: datetime.datetime | None = None) -> str:
 
 def ensure_data_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
+
+
+def _get_github_config() -> tuple[str, str, str, str]:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPO", DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
+    branch = os.environ.get("GITHUB_BRANCH", DEFAULT_GITHUB_BRANCH).strip() or DEFAULT_GITHUB_BRANCH
+    path = os.environ.get("GITHUB_TASK_PATH", DEFAULT_GITHUB_TASK_PATH).strip() or DEFAULT_GITHUB_TASK_PATH
+    return token, repo, branch, path
+
+
+def _github_fetch_task() -> tuple[dict | None, str | None]:
+    """Fetches (task_dict, sha) from GitHub Contents API if GITHUB_TOKEN is configured."""
+    global _LAST_GITHUB_SHA
+    token, repo, branch, path = _get_github_config()
+    if not token:
+        return None, None
+    url = f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "TrainerCanyonBot",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        sha = payload.get("sha")
+        _LAST_GITHUB_SHA = sha
+        raw_b64 = payload.get("content", "")
+        if not raw_b64.strip():
+            return None, sha
+        decoded = base64.b64decode(raw_b64).decode("utf-8").strip()
+        if not decoded:
+            return None, sha
+        data = json.loads(decoded)
+        return (data if isinstance(data, dict) and data else None), sha
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _LAST_GITHUB_SHA = None
+        return None, None
+    except Exception:
+        return None, None
+
+
+def _github_push_task(task: dict) -> bool:
+    """Commits updated pokemon_league_task.json to GitHub via Contents API."""
+    global _LAST_GITHUB_SHA
+    token, repo, branch, path = _get_github_config()
+    if not token:
+        return False
+
+    content_b64 = base64.b64encode((json.dumps(task, indent=2) + "\n").encode("utf-8")).decode("ascii")
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    commit_msg = (
+        f"chore: update pokemon_league_task "
+        f"({task.get('date', '')}: {task.get('completed_today', 0)}/{task.get('daily_target', 10)})"
+    )
+
+    for attempt in range(2):
+        if _LAST_GITHUB_SHA is None or attempt > 0:
+            _, latest_sha = _github_fetch_task()
+            if latest_sha is not None:
+                _LAST_GITHUB_SHA = latest_sha
+
+        body: dict[str, object] = {
+            "message": commit_msg,
+            "content": content_b64,
+            "branch": branch,
+        }
+        if _LAST_GITHUB_SHA:
+            body["sha"] = _LAST_GITHUB_SHA
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "TrainerCanyonBot",
+            },
+            method="PUT",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                _LAST_GITHUB_SHA = res.get("content", {}).get("sha", _LAST_GITHUB_SHA)
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code in (409, 422) and attempt == 0:
+                _LAST_GITHUB_SHA = None
+                continue
+            return False
+        except Exception:
+            return False
+    return False
 
 
 def get_default_task_for_today(today_str: str | None = None) -> dict:
@@ -91,14 +198,21 @@ def load_league_task() -> dict:
     if os.path.exists(TASK_FILE):
         try:
             with open(TASK_FILE, "r", encoding="utf-8") as f:
-                task = json.load(f)
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and loaded.get("date"):
+                task = loaded
         except Exception:
             task = None
 
     if not task:
-        task = get_default_task_for_today(today_str)
-        save_league_task(task)
-        return task
+        gh_task, _ = _github_fetch_task()
+        if gh_task and gh_task.get("date"):
+            task = gh_task
+            _write_local_task(task)
+        else:
+            task = get_default_task_for_today(today_str)
+            save_league_task(task)
+            return task
 
     # Check for day rollover
     recorded_date = task.get("date")
@@ -138,13 +252,18 @@ def load_league_task() -> dict:
     return task
 
 
-def save_league_task(task: dict):
+def _write_local_task(task: dict):
     ensure_data_dir()
-    task["updated_time"] = format_ist_timestamp()
     temp_file = TASK_FILE + ".tmp"
     with open(temp_file, "w", encoding="utf-8") as f:
         json.dump(task, f, indent=2)
     os.replace(temp_file, TASK_FILE)
+
+
+def save_league_task(task: dict):
+    task["updated_time"] = format_ist_timestamp()
+    _write_local_task(task)
+    _github_push_task(task)
 
 
 def record_matches_cleared(
