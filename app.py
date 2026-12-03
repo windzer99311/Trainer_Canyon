@@ -55,6 +55,13 @@ for p in [SCRIPTS_PATH, PROJECT_ROOT]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
+for _sec_key in ("GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_BRANCH", "GITHUB_TASK_PATH"):
+    try:
+        if not os.environ.get(_sec_key) and _sec_key in st.secrets:
+            os.environ[_sec_key] = str(st.secrets[_sec_key])
+    except Exception:
+        pass
+
 from pokemon_league_task import (
     load_league_task,
     save_league_task,
