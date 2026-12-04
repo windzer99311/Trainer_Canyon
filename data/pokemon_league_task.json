@@ -1,24 +1,35 @@
 {
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "daily_target": 10,
-  "completed_today": 11,
-  "remaining_today": 0,
-  "daily_status": "completed",
-  "updated_time": "2026-12-04 16:34:05 IST",
+  "completed_today": 0,
+  "remaining_today": 10,
+  "daily_status": "in_progress",
+  "updated_time": "2026-12-05 00:00:01 IST",
   "morning_window": {
     "from": "09:30",
     "to": "10:30",
-    "status": "finished",
-    "matches_cleared": 8,
-    "last_run": "2026-12-04 10:30:52 IST"
+    "status": "pending",
+    "matches_cleared": 0,
+    "last_run": null
   },
   "afternoon_window": {
     "from": "16:30",
     "to": "17:30",
-    "status": "finished",
-    "matches_cleared": 3,
-    "last_run": "2026-12-04 16:34:05 IST"
+    "status": "pending",
+    "matches_cleared": 0,
+    "last_run": null
   },
   "manual_cleared": 0,
-  "history": []
+  "history": [
+    {
+      "date": "2026-12-04",
+      "daily_target": 10,
+      "completed_today": 11,
+      "remaining_today": 0,
+      "daily_status": "completed",
+      "morning_cleared": 8,
+      "afternoon_cleared": 3,
+      "closed_at": "2026-12-05 00:00:01 IST"
+    }
+  ]
 }
