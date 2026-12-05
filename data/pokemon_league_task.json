@@ -4,13 +4,13 @@
   "completed_today": 9,
   "remaining_today": 1,
   "daily_status": "in_progress",
-  "updated_time": "2026-12-05 09:39:05 IST",
+  "updated_time": "2026-12-05 09:40:10 IST",
   "morning_window": {
     "from": "09:30",
     "to": "10:30",
-    "status": "running",
+    "status": "finished",
     "matches_cleared": 9,
-    "last_run": "2026-12-05 09:39:05 IST"
+    "last_run": "2026-12-05 09:40:10 IST"
   },
   "afternoon_window": {
     "from": "16:30",
